@@ -1,0 +1,77 @@
+# ============================================
+# 小林智疗 · 可观测性三栈（Loki + Promtail + Grafana）
+# 单机 Docker Compose 部署
+# ============================================
+# 服务一览：
+#   loki     - 日志存储+搜索  http://localhost:3100
+#   promtail - 日志采集代理    内部端口 9080，监听后端日志文件推给 loki
+#   grafana  - 查询 UI        http://localhost:3000  (admin/admin)
+#
+# 数据流：
+#   backend/logs/*.log → promtail → loki → grafana
+# ============================================
+
+services:
+
+  # ---------- Loki ----------
+  loki:
+    image: grafana/loki:2.9.3
+    container_name: loki
+    restart: unless-stopped
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki-docker.yml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - observability
+
+  # ---------- Promtail ----------
+  promtail:
+    image: grafana/promtail:2.9.3
+    container_name: promtail
+    restart: unless-stopped
+    ports:
+      - "9080:9080"
+    volumes:
+      - ./promtail-docker.yml:/etc/promtail/config.yml:ro
+      - loki-data:/var/lib/promtail
+      # 挂载后端日志目录（只读）
+      - D:/smart-medical/smart-medical-backend/logs:/var/log/smart-medical:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - observability
+
+  # ---------- Grafana ----------
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # 默认管理员账号（首次启动生效）
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      # 允许匿名查看（方便开发调试）
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      # provisioning：数据源 + dashboard 自动加载
+      - ./grafana-provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana-provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    depends_on:
+      - loki
+    networks:
+      - observability
+
+volumes:
+  loki-data:
+  grafana-data:
+
+networks:
+  observability:
+    driver: bridge

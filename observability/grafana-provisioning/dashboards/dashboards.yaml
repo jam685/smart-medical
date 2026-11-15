@@ -9,4 +9,4 @@ providers:
     updateIntervalSeconds: 10
     allowUiUpdates: true
     options:
-      path: D:\smart-medical\observability\grafana-provisioning\dashboards
+      path: /etc/grafana/provisioning/dashboards

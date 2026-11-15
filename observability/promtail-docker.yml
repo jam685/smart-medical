@@ -1,0 +1,65 @@
+# ============================================
+# Promtail v2.9.3 — Docker 版采集配置
+# 采集 smart-medical-backend 的文本 + JSON 日志
+# pipeline 提取 traceId / level / userId / role 作为 Loki label
+# ============================================
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /var/lib/promtail/positions.yaml
+
+clients:
+  # 用 compose service name 指向 loki（不要写 localhost）
+  - url: http://loki:3100/loki/api/v1/push
+    batchwait: 1s
+    batchsize: 10240
+
+scrape_configs:
+
+  # ----- Job 1: 文本日志（默认 profile 输出）-----
+  # 实际行格式：
+  # 2026-11-09 23:30:37.383 [http-nio-8080-exec-1] INFO  traceId=179423823732203686961609837 userId=1 role=ADMIN session= - ...
+  - job_name: smart-medical-backend
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: smart-medical-backend
+          env: local
+          app: smart-medical
+          __path__: /var/log/smart-medical/smart-medical.log
+    pipeline_stages:
+      # 修正：level 在 traceId 前面，正则顺序不能反
+      - regex:
+          expression: '(?P<level>[A-Z]+)\s+traceId=(?P<traceId>[^ ]+)\s+userId=(?P<userId>[^ ]*)\s+role=(?P<role>[^ ]*)'
+      - labels:
+          level:
+          traceId:
+          userId:
+          role:
+
+  # ----- Job 2: JSON 日志（prod profile 输出）-----
+  - job_name: smart-medical-backend-json
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: smart-medical-backend-json
+          env: local
+          app: smart-medical
+          __path__: /var/log/smart-medical/smart-medical*.json.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            traceId: traceId
+            userId: userId
+            role: role
+      - labels:
+          level:
+          traceId:
+          userId:
+          role:

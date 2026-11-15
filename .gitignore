@@ -43,3 +43,13 @@ observability/grafana-data/
 acl-recovery/
 BOOT-INF/
 %SystemDrive%/
+
+# 生成的视频文件
+*.mp4
+
+
+# docs 验证文件不入库
+smart-medical-backend/docs/*.err
+smart-medical-backend/docs/*.txt
+smart-medical-backend/docs/*.py
+
