@@ -62,8 +62,9 @@ public class DoctorAssistController {
      * 问诊 AI 分析（非流式，结构化 JSON 结果）。
      *
      * <p>患者每发新消息，前端轮询检测后自动调用：返回信息充足度、缺失项、
-     * 引导追问草稿 / 病情分析 + 就诊建议 + 处方建议（含「本院开过」标注），
-     * 以及右侧边栏档案区数据（患者档案/预问诊摘要/历史病历）。</p>
+     * 病情分析 + 就诊建议 + 处方建议（含「本院开过」标注），
+     * 以及右侧边栏档案区数据（患者档案/预问诊摘要/历史病历）。
+     * 回复草稿已统一由「检查需求评估」模块生成，本接口不再返回 draftReply。</p>
      */
     @PostMapping("/analyze")
     public Result<Map<String, Object>> analyze(@RequestBody AnalyzeReq req, HttpServletRequest request) {
@@ -82,8 +83,9 @@ public class DoctorAssistController {
      * 问诊 AI 分析流式入口（SSE，text/event-stream）。
      *
      * <p>事件序列：profile（患者档案/预问诊/病史，模型调用前秒出）→
-     * section*（顶层字段完成：sufficiency/missingItems/draftReply/diagnosis/advice/prescription）→
-     * token*（draftReply 增量文本，打字机效果）→ done（完整结果，含 inHospital 标注与分析时间）。</p>
+     * section*（顶层字段完成：sufficiency/missingItems/diagnosis/advice/prescription）→
+     * done（完整结果，含 inHospital 标注与分析时间）。回复草稿由检查需求评估模块统一生成，
+     * 本接口不再输出 draftReply；token 事件保留兼容但正常不再产生。</p>
      */
     @PostMapping(value = "/analyze-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter analyzeStream(@RequestBody AnalyzeReq req, HttpServletRequest request) {

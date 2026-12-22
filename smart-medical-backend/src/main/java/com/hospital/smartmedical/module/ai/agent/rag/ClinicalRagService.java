@@ -117,7 +117,22 @@ public class ClinicalRagService {
      * @return 指南片段匹配列表（按相似度降序），索引不可用或向量化失败时返回空列表
      */
     public List<ClinicalMatch> search(String query, int topK) {
-        if (query == null || query.isBlank() || index.isEmpty()) {
+        return search(query, topK, -1.0d);
+    }
+
+    /**
+     * 带最低相似度阈值的语义检索。
+     *
+     * <p>供检查评估等需要“无依据时不引用”的场景使用：低于阈值或没有相关片段的
+     * 检索结果会被过滤，调用方据此判断指南未覆盖，而不是把低相关片段硬塞给模型。</p>
+     *
+     * @param query    检索文本
+     * @param topK     最多返回条数
+     * @param minScore 最低余弦相似度（含）
+     * @return 指南片段匹配列表（按相似度降序）；索引不可用、向量化失败或 topK <= 0 时返回空列表
+     */
+    public List<ClinicalMatch> search(String query, int topK, double minScore) {
+        if (query == null || query.isBlank() || index.isEmpty() || topK <= 0) {
             return List.of();
         }
         Embedding queryEmbedding = doctorRagService.embedText(query);
@@ -128,7 +143,11 @@ public class ClinicalRagService {
         List<ClinicalMatch> scored = new ArrayList<>();
         for (IndexedChunk item : index) {
             double score = cosine(qv, item.vector());
-            scored.add(new ClinicalMatch(item.documentName(), item.chunkTitle(), item.text(), score));
+            if (score < minScore) {
+                continue;
+            }
+            scored.add(new ClinicalMatch(item.chunkId(), item.documentId(),
+                    item.documentName(), item.chunkTitle(), item.text(), score));
         }
         scored.sort(Comparator.comparingDouble(ClinicalMatch::score).reversed());
         return scored.size() > topK ? scored.subList(0, topK) : scored;
@@ -207,11 +226,21 @@ public class ClinicalRagService {
     /**
      * 临床指南检索匹配结果。
      *
+     * @param chunkId      片段 ID（用于引用校验）
+     * @param documentId   指南文档 ID
      * @param documentName 来源指南文档名
      * @param chunkTitle   片段标题
      * @param text         片段文本
      * @param score        相似度分（越高越相关）
      */
-    public record ClinicalMatch(String documentName, String chunkTitle, String text, double score) {
+    public record ClinicalMatch(Long chunkId, Long documentId, String documentName,
+                                String chunkTitle, String text, double score) {
+
+        /**
+         * 稳定的引用编号，提示词输出与后端校验共用：GUIDE-{chunkId}。
+         */
+        public String sourceId() {
+            return "GUIDE-" + chunkId;
+        }
     }
 }

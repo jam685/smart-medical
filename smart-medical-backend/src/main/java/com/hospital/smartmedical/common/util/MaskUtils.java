@@ -1,5 +1,7 @@
 package com.hospital.smartmedical.common.util;
 
+import java.util.regex.Pattern;
+
 /**
  * 日志脱敏工具类。
  *
@@ -9,6 +11,15 @@ package com.hospital.smartmedical.common.util;
  * <p>设计原则：所有方法都做 null / 空串兜底，调用方不用额外判空。</p>
  */
 public final class MaskUtils {
+
+    /** 18 位身份证号（末位可为 X）。必须优先于手机号处理，否则会被 11 位手机号规则从中间切断 */
+    private static final Pattern ID_CARD_PATTERN = Pattern.compile("\\b\\d{17}[\\dXx]\\b");
+
+    /** 中国大陆手机号 */
+    private static final Pattern PHONE_PATTERN = Pattern.compile("\\b1[3-9]\\d{9}\\b");
+
+    /** 邮箱地址 */
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
 
     private MaskUtils() {
         // 禁止实例化
@@ -91,5 +102,25 @@ public final class MaskUtils {
         sb.append("*".repeat(Math.max(0, len - 2)));
         sb.append(name.charAt(len - 1));
         return sb.toString();
+    }
+
+    /**
+     * 自由文本脱敏 + 截断：对文本中的身份证号、手机号、邮箱就地打码，再按 maxLen 截断。
+     *
+     * <p>用于日志打印用户输入 / 对话内容等无法按固定字段脱敏的场景。
+     * 注意：正则只能覆盖结构化敏感信息，病情描述等自然语言正文本身仍属敏感，
+     * 生产环境应仅在 debug 级别输出本方法的返回值。</p>
+     *
+     * @param text   原始文本
+     * @param maxLen 脱敏后最大保留长度
+     * @return 脱敏并截断的文本，null 输入返回 ""
+     */
+    public static String sensitiveText(String text, int maxLen) {
+        if (text == null || text.isBlank()) return "";
+        // 顺序敏感：先 18 位身份证，再 11 位手机号，最后邮箱（避免身份证被手机号规则切分误伤）
+        String masked = ID_CARD_PATTERN.matcher(text).replaceAll(m -> idCard(m.group()));
+        masked = PHONE_PATTERN.matcher(masked).replaceAll(m -> phone(m.group()));
+        masked = EMAIL_PATTERN.matcher(masked).replaceAll(m -> email(m.group()));
+        return truncate(masked, maxLen);
     }
 }

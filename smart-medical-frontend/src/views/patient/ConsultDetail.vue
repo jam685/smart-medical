@@ -15,6 +15,7 @@ import { ArrowLeft, Promotion, Upload } from '@element-plus/icons-vue'
 import {
   fetchConsultDetail, fetchConsultMessages, sendConsultMessage, uploadChatImage,
 } from '@/api/onlineconsult'
+import CheckOrdersCard from '@/components/checkflow/CheckOrdersCard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -213,6 +214,12 @@ onUnmounted(() => {
       <span>{{ waitingText }}</span>
     </div>
 
+    <!-- 检查闭环：申请单 + 报告上传 + AI 解读（仅已接诊后展示）
+         报告较多时区域内部可滚动，避免挤压聊天区或底部内容被裁掉 -->
+    <div v-if="detail && !chatBlocked" class="chat-check-scroll">
+      <CheckOrdersCard :consult-id="consultId" />
+    </div>
+
     <!-- 消息区 -->
     <div class="chat-body" ref="chatBody">
       <div class="msg-list">
@@ -278,6 +285,21 @@ onUnmounted(() => {
 
 <style scoped>
 .chat-page { display: flex; flex-direction: column; height: 100%; background: #fff; border-radius: 14px; overflow: hidden; }
+
+/* 检查与报告区域：内容较长时内部滚动，保证下方内容可见，不挤压消息区 */
+.chat-check-scroll {
+  flex: 0 0 auto;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 0 12px;
+  background: #f6f9ff;
+  border-bottom: 1px solid #ECF1F7;
+  overscroll-behavior: contain;
+}
+.chat-check-scroll::-webkit-scrollbar { width: 8px; }
+.chat-check-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 8px; }
+.chat-check-scroll::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+.chat-check-scroll::-webkit-scrollbar-track { background: transparent; }
 
 /* 顶部 */
 .chat-head {

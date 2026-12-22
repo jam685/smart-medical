@@ -1,5 +1,6 @@
 package com.hospital.smartmedical.module.ai.agent.tool;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.hospital.smartmedical.common.enums.Role;
 import com.hospital.smartmedical.common.exception.BizException;
 import com.hospital.smartmedical.module.ai.agent.enums.IntentKeywords;
@@ -268,11 +269,26 @@ public class BusinessToolExecutor {
         if (confirmation != null) {
             return confirmation;
         }
-        String dept = matchDept(text);
+        // 科室来源：优先采用路由 LLM 已抽取的实体（"挂精神科的号"→精神科，兼容同义说法），
+        // 未抽取到时再用关键词兜底；科室清单以数据库为准，避免硬编码漏科室导致实体被丢弃
+        String dept = normalizeDept(g.getIntentDept());
+        if (dept == null) {
+            dept = matchDept(text);
+        }
         String doctorName = matchDoctorName(text);
+        // 关键词句式会把科室名误当医生名（"挂精神科的号" → "精神科"），科室已识别时丢弃该错误实体
+        if (dept != null && dept.equals(doctorName)) {
+            doctorName = null;
+        }
         LocalDateTime appointTime = extractTime(text);
-        // 1) 患者指定医生姓名
-        if (doctorName != null && dept == null) {
+        // 1) 患者当前消息中明确指定了医生姓名：优先按医生处理
+        //    （即使 LLM 从上下文补出了科室，也不能再把"就挂秦医生的号"降级成科室医生列表）
+        if (doctorName != null) {
+            // "挂冠心科的号"这类句式会把不存在的科室误抽成医生名：
+            // 先按"未知科室"处理——用向量检索找最接近的可挂号医生，而不是回"查无此医生"
+            if (looksLikeDepartment(doctorName)) {
+                return appointReply(unknownDeptReply(doctorName));
+            }
             Doctor doctor = findDoctorByName(doctorName);
             if (doctor == null) {
                 return appointReply("没有找到姓名为「" + doctorName + "」的医生，请确认医生姓名后再试。");
@@ -364,6 +380,17 @@ public class BusinessToolExecutor {
      * @return 推荐文案（无可挂号推荐时返回 null，由调用方走兜底流程）
      */
     private String recommendDoctorsReply(String query) {
+        return recommendDoctorsReply(query, "根据您的描述，为您推荐可挂号医生：");
+    }
+
+    /**
+     * RAG 医生推荐（可自定义开头文案）。
+     *
+     * @param query  检索查询文本
+     * @param header 推荐文案开头
+     * @return 推荐文案（无可挂号推荐时返回 null，由调用方走兜底流程）
+     */
+    private String recommendDoctorsReply(String query, String header) {
         List<DoctorRagService.DoctorMatch> matches = doctorRagService.recommend(query, 8);
         if (matches == null || matches.isEmpty()) {
             return null;
@@ -395,7 +422,7 @@ public class BusinessToolExecutor {
         if (picked.isEmpty()) {
             return null;
         }
-        StringBuilder sb = new StringBuilder("根据您的描述，为您推荐可挂号医生：");
+        StringBuilder sb = new StringBuilder(header);
         for (Doctor d : picked) {
             sb.append("\n· ").append(d.getDepartment()).append(" ").append(d.getRealName())
                     .append("（").append(d.getTitle() == null || d.getTitle().isBlank() ? "医生" : d.getTitle())
@@ -1250,19 +1277,91 @@ public class BusinessToolExecutor {
     // ===================== 内部工具 =====================
 
     /**
-     * 从文本匹配科室名（常用科室集合）。
+     * 从文本匹配科室名：科室清单以数据库（sm_doctor.department 去重）为准，取最长匹配。
+     * 不再硬编码科室数组，避免新增科室（精神科/肛肠科等）识别不到导致实体被丢弃。
      */
     private String matchDept(String text) {
-        if (text == null) {
+        if (text == null || text.isBlank()) {
             return null;
         }
-        String[] depts = {"呼吸科", "心内科", "内分泌科", "神经内科", "消化内科", "骨科", "眼科", "耳鼻喉科", "儿科", "妇产科", "皮肤科", "泌尿外科", "普外科"};
-        for (String d : depts) {
-            if (text.contains(d)) {
-                return d;
+        String matched = null;
+        for (Object o : listDepartments()) {
+            String d = o == null ? null : o.toString();
+            if (d == null || d.isBlank() || !text.contains(d)) {
+                continue;
+            }
+            // 最长匹配优先，避免短科室名抢先（如"外科"命中"神经外科"）
+            if (matched == null || d.length() > matched.length()) {
+                matched = d;
             }
         }
-        return null;
+        return matched;
+    }
+
+    /**
+     * 判断抽取出的名称是否更像科室而非医生姓名（以 科/科室/门诊/中心/部 结尾）。
+     *
+     * @param name 从"挂 X 的号"句式抽出的名称
+     * @return true=形似科室
+     */
+    private boolean looksLikeDepartment(String name) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        return name.endsWith("科") || name.endsWith("科室") || name.endsWith("门诊")
+                || name.endsWith("中心") || name.endsWith("部");
+    }
+
+    /**
+     * 不存在的科室致歉话术：检索优先——先用向量检索在知识库中找最接近的可挂号医生，
+     * 检索不到时返回"暂无该科室"的提示话术（绝不报"查无此医生"）。
+     *
+     * @param deptName 患者所说的科室名（数据库中不存在）
+     * @return 致歉 + 相近医生推荐 或 科室提示
+     */
+    private String unknownDeptReply(String deptName) {
+        String ragReply = recommendDoctorsReply(deptName, "为您检索到以下可能相关的可挂号医生：");
+        if (ragReply != null) {
+            return "抱歉，目前没有「" + deptName + "」这个科室。" + ragReply;
+        }
+        return "抱歉，目前没有「" + deptName + "」这个科室。您可以告诉我具体科室（如：心内科、呼吸科、精神科），"
+                + "或直接说医生姓名，我帮您挂号。";
+    }
+
+    /**
+     * 科室名归一化：把 LLM 抽取的科室说法对齐到数据库真实科室名。
+     * 先精确匹配，再双向包含模糊匹配；无法对齐返回 null（由关键词兜底）。
+     *
+     * @param candidate LLM 抽取的科室（可空）
+     * @return 数据库中的科室名；无法对齐返回 null
+     */
+    private String normalizeDept(String candidate) {
+        if (candidate == null || candidate.isBlank()) {
+            return null;
+        }
+        String fuzzy = null;
+        for (Object o : listDepartments()) {
+            String d = o == null ? null : o.toString();
+            if (d == null || d.isBlank()) {
+                continue;
+            }
+            if (d.equals(candidate)) {
+                return d;
+            }
+            if (fuzzy == null && (candidate.contains(d) || d.contains(candidate))) {
+                fuzzy = d;
+            }
+        }
+        return fuzzy;
+    }
+
+    /**
+     * 数据库中的科室清单（医生表去重），用于科室识别与归一化。
+     *
+     * @return 科室名列表
+     */
+    private List<Object> listDepartments() {
+        return doctorMapper.selectObjs(new QueryWrapper<Doctor>().select("DISTINCT department"));
     }
 
     /**

@@ -102,8 +102,7 @@ public class TraceIdFilter implements Filter {
      */
     private String generateTraceId() {
         long ts   = Instant.now().toEpochMilli();
-        String rand = UUID.randomUUID().toString().replace("-", "").substring(10, 24);
-        // 确保 14 位都是数字（UUID 子串可能含字母）：用时间戳模运算转数字
+        // 14 位随机数字：UUID 子串可能含字母，改用 UUID 高位取模保证纯数字
         long randNum = Math.abs(UUID.randomUUID().getMostSignificantBits()) % 10_000_000_000_000L;
         return String.valueOf(ts) + String.format("%014d", randNum);
     }

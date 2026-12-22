@@ -53,3 +53,12 @@ smart-medical-backend/docs/*.err
 smart-medical-backend/docs/*.txt
 smart-medical-backend/docs/*.py
 
+# 本地运行/验证产物（启动脚本、测试脚本、截图、Edge 临时用户目录、上传文件等）
+.run/
+# 本地智能体工作记忆
+.workbuddy/
+# 临时诊断/测试资料
+check-consult-chain.sql
+chest-xray-report.png
+processed_image_*.png
+

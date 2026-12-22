@@ -46,8 +46,11 @@ public class MedicalGraphState implements Serializable {
     /** 本次上传图片地址集合 */
     private List<String> imageUrls = new ArrayList<>();
 
-    /** 收集到的症状摘要（预问诊填充） */
+    /** 收集到的症状摘要（预问诊填充；开启模型压缩后为滚动生成的诊断摘要） */
     private String symptomSummary;
+
+    /** 已压缩进诊断摘要的历史消息条数（滚动压缩游标；旧快照缺省 0） */
+    private int summaryCursor;
 
     /** AI 推荐科室 */
     private String suggestDept;

@@ -19,3 +19,11 @@ mvn spring-boot:run
 Bash
 cd D:\smart-medical\smart-medical-backend
 java -jar target\smart-medical-1.0.0.jar
+
+演示的新密码
+SmartMed@2026
+
+###  路径 B：不搞服务了，直接手动起
+如果你不想折腾权限， 每次开电脑手动跑 ：
+
+1. 右键以管理员运行`D:\smart-medical\start-mysql-admin.bat` （MySQL 起了就行）

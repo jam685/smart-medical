@@ -8,6 +8,50 @@
 import request from './request'
 import { useUserStore } from '@/stores/user'
 
+/** 连续点击保护窗口（毫秒）：同内容在此窗口内复用同一个 requestId */
+const REQUEST_ID_REUSE_WINDOW_MS = 5000
+
+let lastPayloadKey = ''
+let lastRequestId = ''
+let lastRequestAt = 0
+
+/**
+ * 生成幂等键（UUID）。
+ * @returns {string} 幂等键
+ */
+export function newRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+}
+
+/**
+ * 附加幂等键。
+ *
+ * 规则：会话 + 内容 + 来源完全相同的请求，在 5 秒内复用同一个 requestId，
+ * 让后端把"用户手抖连点 / 网络重试"识别为同一请求并回放上次响应；
+ * 超过窗口则生成新 ID —— 因为患者确实会隔一段时间重复说同样的话，
+ * 那属于真实的新请求，不能按内容去重。
+ *
+ * @param {object} payload 原始载荷
+ * @returns {object} 带 requestId 的载荷
+ */
+function withRequestId(payload) {
+  if (!payload) return payload
+  if (payload.requestId) return payload
+  const key = `${payload.sessionId || ''}|${payload.content || ''}|${payload.source || ''}`
+  const now = Date.now()
+  if (key === lastPayloadKey && now - lastRequestAt < REQUEST_ID_REUSE_WINDOW_MS) {
+    return { ...payload, requestId: lastRequestId }
+  }
+  const requestId = newRequestId()
+  lastPayloadKey = key
+  lastRequestId = requestId
+  lastRequestAt = now
+  return { ...payload, requestId }
+}
+
 /**
  * 发送 AI 对话消息（图流转主入口）
  * 首次调用不传 sessionId 时，服务端会生成新会话。
@@ -18,7 +62,7 @@ import { useUserStore } from '@/stores/user'
  * @returns {Promise<object>} 图流转结果：{sessionId, reply, suggestDept, symptomSummary, currentStage, draftVersion, replyDraft, prescriptionDraft, errorMsg}
  */
 export function sendAiChatMessage(payload) {
-  return request.post('/ai/patient-chat', payload)
+  return request.post('/ai/patient-chat', withRequestId(payload))
 }
 
 /**
@@ -43,7 +87,7 @@ export function streamAiChatMessage(payload, { onStart, onToken, onDone, onError
       'Content-Type': 'application/json',
       Authorization: `Bearer ${userStore.token}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(withRequestId(payload)),
   }).then(async (resp) => {
     if (!resp.ok || !resp.body) {
       throw new Error(`请求失败（${resp.status}）`)
@@ -112,6 +156,15 @@ function parseSseFrame(frame) {
  */
 export function fetchAiChatHistory(sessionId) {
   return request.get(`/ai/patient-chat/${sessionId}/history`)
+}
+
+/**
+ * 拉取 AI 会话病情摘要（发起面诊预填用）
+ * @param {string} sessionId 会话标识
+ * @returns {Promise<{symptomSummary: string, suggestDept: string}>} 模型归纳的症状摘要与推荐科室
+ */
+export function fetchAiChatSummary(sessionId) {
+  return request.get(`/ai/patient-chat/${sessionId}/summary`)
 }
 
 /**

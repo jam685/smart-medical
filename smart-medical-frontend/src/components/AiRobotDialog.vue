@@ -48,7 +48,7 @@ const inputPlaceholder = computed(() => isDoctor.value
  */
 function sessionKey() {
   const id = userStore.user?.id || 'guest'
-  return isDoctor.value ? `ai_ds_sid_${id}` : `ai_cs_sid_${id}`
+  return isDoctor.value ? `ds_sid_${id}` : `cs_sid_${id}`
 }
 
 /**

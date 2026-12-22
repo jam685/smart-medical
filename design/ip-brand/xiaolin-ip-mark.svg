@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">小林智疗医学蓝机器人标志</title>
+  <desc id="desc">由双叶天线、机械耳、对话气泡、医疗十字和开朗笑眼组成的医学蓝机器人标志</desc>
+  <path d="M61 35C47 33 38 21 40 8c14 1 26 10 27 24" fill="#5FA3CE"/>
+  <path d="M67 34C69 18 81 7 96 6c1 15-9 29-27 32" fill="#5FA3CE"/>
+  <path d="M63 38 57 25M66 37 82 20" fill="none" stroke="#1E4E74" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="15" y="60" width="14" height="28" rx="7" fill="#1E4E74"/>
+  <rect x="99" y="60" width="14" height="28" rx="7" fill="#1E4E74"/>
+  <path d="M25 58c0-15 11-25 26-25h26c15 0 26 11 26 26v26c0 15-11 25-26 25H58l-18 13c-4 3-9-1-7-6l4-12c-8-5-12-12-12-21V58Z" fill="#226599"/>
+  <path d="M60 44h8v7h7v8h-7v7h-8v-7h-7v-8h7v-7Z" fill="#FFFFFF"/>
+  <path d="M41 75c3-6 10-6 14 0M73 75c3-6 10-6 14 0" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M54 86c5 7 15 7 20 0" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

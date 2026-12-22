@@ -90,6 +90,12 @@ public class DoctorRagService {
     /** 当前向量模型的实际维度（由 probeModelDimension 在 rebuild 时从 embed 结果反推） */
     private volatile int modelDimension;
 
+    /** 索引懒重建冷却窗口（毫秒）：向量库未就绪时避免每条消息都触发重建 */
+    private static final long REBUILD_RETRY_COOLDOWN_MS = 60_000L;
+
+    /** 上次索引重建尝试时间（毫秒，含启动与懒重建） */
+    private volatile long lastRebuildAttemptMs = 0L;
+
     /**
      * 启动时构建科室介绍库索引。
      * 任一步骤失败均不影响服务启动（store/embeddingModel 置空，推荐自动降级为原关键词流程）。
@@ -109,6 +115,7 @@ public class DoctorRagService {
      * 任何一步失败时置空索引，RAG 推荐降级为不可用（由业务层走兜底流程）。</p>
      */
     public synchronized void rebuild() {
+        lastRebuildAttemptMs = System.currentTimeMillis();
         try {
             // DJL 原生库（tokenizers DLL）默认解压到 {user.home}/.djl.ai，演示环境该目录可能无写权限，
             // 先切换缓存目录到可写路径再触发模型加载（仅本地 BGE 需要，切换本身无害）
@@ -521,6 +528,12 @@ public class DoctorRagService {
      * @return 医生匹配列表（含相似度分与文档摘要），索引不可用时返回空列表
      */
     public List<DoctorMatch> recommend(String query, int topK) {
+        // 启动时向量库（Milvus）未就绪会导致索引构建失败（store=null），此前检索会一直为空。
+        // 这里按冷却窗口做一次懒重建：向量库恢复后 RAG 自动可用，无需重启服务。
+        if (store == null && System.currentTimeMillis() - lastRebuildAttemptMs > REBUILD_RETRY_COOLDOWN_MS) {
+            log.info("RAG 索引不可用，按冷却窗口尝试懒重建（向量库恢复后自动加载）");
+            rebuild();
+        }
         if (embeddingModel == null || store == null || query == null || query.isBlank()) {
             return List.of();
         }

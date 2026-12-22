@@ -12,11 +12,13 @@
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Promotion, Upload, Picture, MagicStick, Refresh, DocumentCopy } from '@element-plus/icons-vue'
+import { ArrowLeft, Promotion, Upload, Picture, MagicStick, Refresh } from '@element-plus/icons-vue'
 import {
   fetchConsultDetail, fetchConsultMessages, confirmConsultReply, closeConsult, sendConsultMessage, uploadChatImage,
   streamAnalyzeConsult, fetchLatestDraft,
 } from '@/api/onlineconsult'
+import CheckAssessmentPanel from '@/components/checkflow/CheckAssessmentPanel.vue'
+import DoctorCheckPanel from '@/components/checkflow/DoctorCheckPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,14 +43,16 @@ const input = ref('')
 
 /** AI 辅助分析边栏开关（默认展开） */
 const sidebarOpen = ref(true)
+/** 检查评估签发申请单后，通知下方检查闭环面板刷新申请单列表 */
+const checkRefreshKey = ref(0)
+/** 医生确认报告解读后，通知检查评估面板自动重新评估 */
+const assessmentRefreshKey = ref(0)
 /** AI 分析中状态 */
 const analyzing = ref(false)
 /** AI 分析结果（null=尚未分析；流式过程中逐字段填充） */
 const analysis = ref(null)
 /** 档案区数据（流式首个 profile 事件，模型返回前即可展示） */
 const profile = ref(null)
-/** 草稿逐字显示的文本（token 增量累积） */
-const draftText = ref('')
 /** 分析失败信息（空=无错误） */
 const analyzeError = ref('')
 /** 已分析过的最后一条患者消息 ID（成功后才记录，避免失败后永久跳过） */
@@ -85,6 +89,14 @@ const isClosed = computed(() => detail.value?.consult?.status === 'CLOSED')
  * 医生必须先到「接诊管理」点击「接诊」，才能与患者对话
  */
 const chatBlocked = computed(() => detail.value != null && detail.value.chatEnabled === false)
+
+/** 最后一条患者消息 ID：变化时触发检查需求评估（不作为旧自动开单触发器） */
+const lastPatientMessageId = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    if (messages.value[i].sender === 'PATIENT') return Number(messages.value[i].id) || 0
+  }
+  return 0
+})
 
 /** 患者信息（脱敏） */
 const patient = computed(() => detail.value?.patient || {})
@@ -138,7 +150,6 @@ async function loadAll() {
         // 移除内部元数据字段，避免污染 UI 渲染
         const { _cached, _version, _cachedAt, _draftId, ...cleanAnalysis } = cached
         analysis.value = cleanAnalysis
-        draftText.value = cached.draftReply || ''
         // 标记「已缓存」：让 maybeAutoAnalyze 跳过（除非患者发了新消息）
         if (cached._cachedAt) {
           lastAnalyzedMsgId = messages.value.length  // 粗略标记：消息数作为「已覆盖」水位
@@ -179,7 +190,8 @@ function maybeAutoAnalyze() {
 }
 
 /**
- * 执行 AI 辅助分析（流式：档案区秒出 → 字段逐节渲染 → 草稿逐字打印）。
+ * 执行 AI 辅助分析（流式：档案区秒出 → 字段逐节渲染）。
+ * 注：回复草稿统一由上方「检查需求评估」面板生成、编辑、保存与发送，此处不再输出第二份草稿。
  * @param {boolean} auto 是否轮询自动触发（自动触发不弹错误提示，改为面板内提示重试）
  * @param {number} msgId 触发本次分析的患者消息 ID（成功后记录，避免重复分析）
  */
@@ -188,7 +200,6 @@ async function runAnalyze(auto = false, msgId = 0) {
   analyzing.value = true
   autoAnalyzePending = true
   analysis.value = null
-  draftText.value = ''
   analyzeError.value = ''
   let success = false
   try {
@@ -200,12 +211,9 @@ async function runAnalyze(auto = false, msgId = 0) {
         if (!analysis.value) analysis.value = {}
         analysis.value[key] = value
       },
-      // 草稿增量文本：打字机效果
-      onToken: (delta) => { draftText.value += delta },
       // 完整结果：补齐 inHospital 标注、分析时间
       onDone: (res) => {
         analysis.value = res
-        draftText.value = res?.draftReply || draftText.value
         success = true
       },
     })
@@ -234,14 +242,6 @@ const ageText = computed(() => {
   return age ? age + ' 岁' : '—'
 })
 
-/** 将 AI 回复草稿插入医生输入框（不直接发送，走 confirm-reply 确认流程） */
-function insertDraft() {
-  const text = draftText.value || analysis.value?.draftReply
-  if (!text) return
-  input.value = text
-  ElMessage.success('草稿已插入输入框，请确认后发送')
-}
-
 /** 消息更新后滚动到底部 */
 async function scrollToBottom() {
   await nextTick()
@@ -269,6 +269,27 @@ async function reply() {
   } finally {
     replying.value = false
   }
+}
+
+/**
+ * 检查需求评估面板成功发送回复后，刷新问诊详情、消息流与 AI 草稿缓存。
+ */
+async function onAssessReplied() {
+  await loadAll()
+}
+
+/**
+ * 检查评估面板直接签发申请单后，刷新下方检查闭环面板的申请单/报告列表。
+ */
+function onAssessmentIssued() {
+  checkRefreshKey.value++
+}
+
+/**
+ * 医生在检查闭环面板确认报告解读后，自动触发检查评估重新评估。
+ */
+function onReportSigned() {
+  assessmentRefreshKey.value++
 }
 
 /**
@@ -476,6 +497,19 @@ onUnmounted(() => {
           <p class="sec-text pre-wrap">{{ profile?.medicalHistory || analysis?.medicalHistory || '暂无历史病历' }}</p>
         </section>
 
+        <!-- 检查需求评估：结构化判断 + 患者回复草稿审核发送 -->
+        <CheckAssessmentPanel
+          :consult-id="consultId"
+          :can-reply="!isClosed && !chatBlocked"
+          :auto-key="lastPatientMessageId"
+          :refresh-key="assessmentRefreshKey"
+          @replied="onAssessReplied"
+          @issued="onAssessmentIssued"
+        />
+
+        <!-- 检查闭环：申请单签发/报告解读确认/诊断完备性判断（旧的自动开单触发已停用） -->
+        <DoctorCheckPanel :consult-id="consultId" :refresh-key="checkRefreshKey" @signed="onReportSigned" />
+
         <!-- 分析结果区 -->
         <template v-if="analysis">
           <section class="ai-sec">
@@ -529,16 +563,6 @@ onUnmounted(() => {
             </section>
           </template>
 
-          <section class="ai-sec">
-            <div class="sec-title">{{ sufficient ? '回复草稿' : '引导追问草稿' }}</div>
-            <div class="draft-card">
-              <p class="sec-text pre-wrap">{{ draftText || analysis.draftReply }}<span v-if="analyzing" class="typing-caret">▍</span></p>
-              <el-button size="small" type="primary" plain :disabled="isClosed || chatBlocked" @click="insertDraft">
-                <el-icon class="el-icon--left"><DocumentCopy /></el-icon>插入输入框
-              </el-button>
-            </div>
-          </section>
-
           <div v-if="analysis.analyzedAt" class="ai-foot">分析时间 {{ analysis.analyzedAt }} · AI 结果仅供参考，最终诊疗以医生判断为准</div>
         </template>
 
@@ -578,7 +602,7 @@ onUnmounted(() => {
 .ai-toggle.is-on { color: #10B981; }
 
 /* AI 辅助分析边栏 */
-.ai-side { width: 348px; flex-shrink: 0; display: flex; flex-direction: column; background: #fff; border-radius: 14px; overflow: hidden; }
+.ai-side { width: 420px; flex-shrink: 0; display: flex; flex-direction: column; background: #fff; border-radius: 14px; overflow: hidden; }
 .ai-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid #ECF1F7; }
 .ai-title { display: flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 700; color: #1A2B45; }
 .ai-title .el-icon { color: #10B981; font-size: 16px; }

@@ -10,8 +10,9 @@ import java.util.Set;
  * 问诊分析 JSON 的增量解析器：随模型流式输出的文本块逐字段解析，
  * 顶层字段一旦闭合立即回调，用于前端分节渐进渲染（无需等待整段 JSON）。
  *
- * <p>约定：模型按固定字段顺序输出单个 JSON 对象；解析器容忍 ```json 包裹与首尾杂文本，
- * 并对文本字段 draftReply 追加推送增量片段（前端据此实现打字机效果）。</p>
+ * <p>约定：模型按固定字段顺序输出单个 JSON 对象；解析器容忍 ```json 包裹与首尾杂文本。
+ * 历史上曾对 draftReply 做打字机增量推送；现回复草稿已统一由检查需求评估模块生成，
+ * doctor-analyze 不再要求该字段，仅保留增量解析兼容能力。</p>
  */
 public class AnalysisStreamParser {
 
@@ -26,7 +27,7 @@ public class AnalysisStreamParser {
         void onField(String key, JsonNode value);
 
         /**
-         * 文本字段增量片段（当前仅 draftReply）。
+         * 文本字段增量片段（兼容保留；doctor-analyze 正常不再输出 draftReply）。
          *
          * @param delta 本次新增的可直接展示文本
          */

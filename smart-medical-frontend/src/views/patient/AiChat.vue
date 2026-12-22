@@ -163,7 +163,7 @@
  *   GET  /ai/patient-chat/sessions      历史会话列表
  * 合规边界：AI 只做症状采集与挂号引导，不诊断、不开方；医生侧草稿仅作参考需人工审核。
  */
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import {
@@ -251,6 +251,7 @@ async function loadSessions() {
 
 /** 打开指定会话：拉取历史并滚动到底部 */
 async function openSession(sessionId) {
+  flushAllTyping()   // 切走前先把上一条未打完的内容补全，避免旧定时器滚动新会话
   currentSessionId.value = sessionId
   messages.value = await fetchAiChatHistory(sessionId)
   scrollToBottom()
@@ -258,6 +259,7 @@ async function openSession(sessionId) {
 
 /** 开始新会话：清空当前消息与会话 ID */
 function startNewSession() {
+  flushAllTyping()
   currentSessionId.value = ''
   messages.value = []
   draft.value = ''
@@ -269,6 +271,84 @@ function quickAsk(text) {
   draft.value = text
   send()
 }
+
+/**
+ * 打字机渲染器：把 SSE 收到的增量文本平滑地逐字显示。
+ *
+ * 背景：模型的 delta 粒度并不稳定，常常一次返回十几到几十个字符。
+ * 直接拼接会出现"一段一段跳"的效果，因此这里做一层渲染队列：
+ * AI 消息的增量先进队，再由定时器按字取出渲染。
+ * 队列越长每帧取的字越多（自适应提速），避免大段回复拖太久。
+ */
+const typewriters = new Map()
+
+/**
+ * 把增量文本加入指定 AI 消息的渲染队列。
+ * @param {object} msg AI 消息对象
+ * @param {string} delta 增量文本
+ */
+function enqueueTyping(msg, delta) {
+  if (!delta) return
+  let state = typewriters.get(msg)
+  if (!state) {
+    state = { queue: '', timer: null, draining: false }
+    typewriters.set(msg, state)
+  }
+  state.queue += delta
+  if (msg.typing) msg.typing = false
+  // 首次入队立即出字（避免 typing 占位消失后出现空白），后续交给定时器
+  if (!state.draining) {
+    state.draining = true
+    pumpTyping(msg, state)
+  }
+}
+
+/**
+ * 消费渲染队列的一帧：严格每帧只输出 1 个字符（逐字效果）。
+ * 队列越长帧间隔越短（提速靠频率而不是一次多吐字），
+ * 既保证"一个字一个字"的观感，又避免长回复拖太久。
+ * @param {object} msg AI 消息对象
+ * @param {object} state 该消息对应的渲染状态
+ */
+function pumpTyping(msg, state) {
+  if (!state.queue) {
+    state.draining = false
+    state.timer = null
+    typewriters.delete(msg)
+    return
+  }
+  msg.content += state.queue.slice(0, 1)
+  state.queue = state.queue.slice(1)
+  scrollToBottom()
+  const len = state.queue.length
+  const interval = len > 120 ? 14 : len > 60 ? 20 : len > 25 ? 26 : 32
+  state.timer = setTimeout(() => pumpTyping(msg, state), interval)
+}
+
+/**
+ * 立即补全某条消息剩余的待渲染文本（出错/卸载时避免文字卡在半途）。
+ * @param {object} msg AI 消息对象
+ */
+function flushTyping(msg) {
+  const state = typewriters.get(msg)
+  if (!state) return
+  if (state.timer) clearTimeout(state.timer)
+  if (state.queue) msg.content += state.queue
+  state.draining = false
+  state.timer = null
+  typewriters.delete(msg)
+}
+
+/** 清理所有未完成的渲染定时器（组件卸载时调用，防止泄漏） */
+function flushAllTyping() {
+  for (const [msg, state] of typewriters) {
+    if (state.timer) clearTimeout(state.timer)
+    if (state.queue) msg.content += state.queue
+  }
+  typewriters.clear()
+}
+
+onBeforeUnmount(flushAllTyping)
 
 /**
  * 发送消息（SSE 流式）：无会话时由服务端生成新 sessionId。
@@ -288,47 +368,48 @@ async function send() {
     createdAt: new Date().toISOString(),
   })
   // 创建空的 AI 气泡（流式逐字填充；typing 占位让首字前有即时反馈，无空白等待）
-  const aiMsg = {
+  // ★ 必须用 reactive 包裹：否则 push 进 messages 后，通过该局部变量修改 content
+  //   不会触发 Vue 重渲染，表现为气泡卡在最初几个字，只有切换会话（数组被替换）才刷新
+  const aiMsg = reactive({
     sender: 'AI',
     messageType: 'TEXT',
     content: '',
     deptTag: '',
     typing: true,
     createdAt: new Date().toISOString(),
-  }
+  })
   messages.value.push(aiMsg)
   scrollToBottom()
   try {
     await streamAiChatMessage(
       { sessionId: currentSessionId.value || undefined, content },
       {
-        // 模型增量文本：逐字/逐句追加到 AI 气泡
+        // 模型增量文本：进渲染队列，逐字平滑输出到 AI 气泡
         onToken: (delta) => {
-          aiMsg.typing = false
-          aiMsg.content += delta
-          scrollToBottom()
+          enqueueTyping(aiMsg, delta)
         },
         // 流转完成：回填会话 ID 与建议科室标签；业务类节点（挂号/进度/报告）不产流式 token，
-        // 回复在 done 事件 data.reply 中，需回填到气泡（content 为空时才回填，避免覆盖流式已填内容）
+        // 回复在 done 事件 data.reply 中，需回填到气泡（无流式内容且队列已排空时才回填，避免覆盖/重复）
         onDone: (data) => {
           aiMsg.typing = false
           currentSessionId.value = data.sessionId || currentSessionId.value
           aiMsg.deptTag = data.suggestDept || ''
           // 结构化卡片（挂号成功/就诊进度），SSE done 事件回填实时渲染
           aiMsg.card = data.card || null
-          if (!aiMsg.content && data.reply) {
-            aiMsg.content = data.reply
-            scrollToBottom()
+          if (!aiMsg.content && !typewriters.has(aiMsg) && data.reply) {
+            // 业务类节点（挂号/进度/报告）没有流式 token，也走逐字渲染，保持一致的输出体验
+            enqueueTyping(aiMsg, data.reply)
           }
-          // ✅ 关键：把当前 sessionId 写 localStorage，供 ConsultCreate.vue 读取并带给问诊后端
+          // ✅ 关键：把当前 sessionId 写 localStorage（用 ai_sid_ 前缀区分预问诊 vs 客服），供 ConsultCreate.vue 读取
           const uid = userStore.user?.id
           if (uid && data.sessionId) {
-            localStorage.setItem(`ai_cs_sid_${uid}`, data.sessionId)
+            localStorage.setItem(`ai_sid_${uid}`, data.sessionId)
           }
           if (sessions.value.length) loadSessions()
         },
-        // 出错：在 AI 气泡中展示错误信息
+        // 出错：立即补全已收到的内容，再在 AI 气泡中展示错误信息
         onError: (err) => {
+          flushTyping(aiMsg)
           aiMsg.typing = false
           if (!aiMsg.content) {
             aiMsg.content = err.message

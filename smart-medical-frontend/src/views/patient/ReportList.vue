@@ -83,9 +83,13 @@ async function loadAll() {
   }
 }
 
-/** 跳转处方详情 */
+/** 跳转处方详情：线下就诊处方走 visitId，在线问诊处方走 consultId */
 function goPrescription(p) {
-  router.push(`/patient/prescriptions/${p.visitId}`)
+  if (p.visitId != null) {
+    router.push(`/patient/prescriptions/${p.visitId}`)
+  } else if (p.consultId != null) {
+    router.push(`/patient/prescriptions/consult/${p.consultId}`)
+  }
 }
 
 /** 跳转体检报告详情 */

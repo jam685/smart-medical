@@ -29,6 +29,12 @@ public class Prescription implements Serializable {
     /** 关联就诊进度 ID（sm_visit.id） */
     private Long visitId;
 
+    /** 关联在线问诊记录（sm_online_consult_record.id，在线问诊开方；与 visitId 二选一） */
+    private Long consultId;
+
+    /** 关联医生确认诊断记录（sm_diagnosis_confirmation.id，可空） */
+    private Long diagnosisConfirmationId;
+
     /** 关联挂号单 ID（sm_appointment.id，可空） */
     private Long appointmentId;
 

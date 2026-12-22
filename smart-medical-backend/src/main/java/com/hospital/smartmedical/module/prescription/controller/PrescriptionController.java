@@ -42,6 +42,35 @@ public class PrescriptionController {
     }
 
     /**
+     * 在线问诊直接开具处方（仅接诊医生本人；必须先确认诊断，处方诊断强制使用确认诊断）。
+     *
+     * @param consultId 在线问诊记录 ID
+     * @param body      请求体：advice、items（诊断不由请求传入）
+     * @param request   HTTP 请求
+     * @return 新建处方 VO（关联 consultId 与 diagnosisConfirmationId）
+     */
+    @PostMapping("/consult/{consultId}")
+    public Result<PrescriptionVO> createForConsult(@PathVariable Long consultId,
+                                                   @RequestBody CreateConsultPrescriptionRequest body,
+                                                   HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("currentUserId");
+        Role role = (Role) request.getAttribute("currentUserRole");
+        return Result.ok(prescriptionService.createConsultPrescription(
+                consultId, body == null ? null : body.getAdvice(),
+                body == null ? null : body.getItems(), userId, role));
+    }
+
+    /**
+     * 按在线问诊查询处方列表（患者本人 / 接诊医生本人 / 管理员可见）。
+     */
+    @GetMapping("/consult/{consultId}")
+    public Result<List<PrescriptionVO>> getByConsult(@PathVariable Long consultId, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("currentUserId");
+        Role role = (Role) request.getAttribute("currentUserRole");
+        return Result.ok(prescriptionService.listByConsult(consultId, userId, role));
+    }
+
+    /**
      * 按就诊 ID 查询处方详情（含药品明细）
      *
      * @param visitId 就诊进度 ID
@@ -77,6 +106,17 @@ public class PrescriptionController {
     public Result<List<PrescriptionVO>> myPatientPrescriptions(HttpServletRequest request) {
         Long userId = (Long) request.getAttribute("currentUserId");
         return Result.ok(prescriptionService.listByPatient(userId));
+    }
+
+    /**
+     * 在线问诊开具处方请求体（诊断由服务端从医生确认诊断取，不接受客户端传入）
+     */
+    @Data
+    public static class CreateConsultPrescriptionRequest {
+        /** 医嘱（可空，空时回退医生确认诊断中的建议） */
+        private String advice;
+        /** 药品明细列表（至少一项） */
+        private List<PrescriptionVO.Item> items;
     }
 
     /**

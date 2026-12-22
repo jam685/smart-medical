@@ -28,6 +28,14 @@ public class PreConsult implements Serializable {
     /** 会话标识（一次预问诊一个 sessionId） */
     private String sessionId;
 
+    /**
+     * 客户端幂等键（前端每次发送生成的 UUID，重试时必须复用同一个值）。
+     *
+     * <p>与 sessionId + sender 组成唯一索引，作为重复写入的第二道防线；
+     * 存量数据为 null（MySQL 唯一索引允许多个 null）。</p>
+     */
+    private String requestId;
+
     /** 发送方：PATIENT / AI / SYSTEM */
     private String sender;
 

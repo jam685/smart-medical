@@ -54,7 +54,7 @@ public class AiAgentController {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
         Map<String, Object> result = aiAgentService.process(userId, role,
-                req.getSessionId(), req.getContent(), req.getImageUrls(), null, req.getSource());
+                req.getSessionId(), req.getContent(), req.getImageUrls(), null, req.getSource(), req.getRequestId());
         return Result.ok(result);
     }
 
@@ -90,7 +90,7 @@ public class AiAgentController {
                                 // 前端断开等异常：仅记录，不影响图流转收尾
                                 log.warn("SSE token 推送失败：{}", e.getMessage());
                             }
-                        }, req.getSource());
+                        }, req.getSource(), req.getRequestId());
                 sendSse(emitter, "done", result);
             } catch (Exception e) {
                 log.error("AI 流式对话执行失败：{}", e.getMessage());
@@ -127,6 +127,16 @@ public class AiAgentController {
         return Result.ok(aiAgentService.history(userId, role, sessionId));
     }
 
+    /**
+     * 查询会话病情摘要（发起面诊预填用）：返回模型归纳的症状摘要与推荐科室。
+     */
+    @GetMapping("/{sessionId}/summary")
+    public Result<Map<String, Object>> summary(@PathVariable String sessionId, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("currentUserId");
+        Role role = (Role) request.getAttribute("currentUserRole");
+        return Result.ok(aiAgentService.summary(userId, role, sessionId));
+    }
+
     // ===================== 3. 历史会话列表 =====================
 
     /**
@@ -155,5 +165,10 @@ public class AiAgentController {
         private List<String> imageUrls;
         /** 会话来源：assistant=患者端数字医生小林（cs_ 会话）；doctor_assistant=医生端数字医生小林（ds_ 会话）；为空=预问诊 */
         private String source;
+        /**
+         * 客户端幂等键（UUID）：前端每次发送生成，网络重试时复用同一个值。
+         * 服务端据此回放上次响应，避免重复调用模型与重复落库；为空则不启用幂等。
+         */
+        private String requestId;
     }
 }

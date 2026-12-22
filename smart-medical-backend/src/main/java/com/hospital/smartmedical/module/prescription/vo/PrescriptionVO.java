@@ -26,6 +26,12 @@ public class PrescriptionVO {
     /** 关联就诊进度 ID */
     private Long visitId;
 
+    /** 关联在线问诊记录 ID（在线问诊开方） */
+    private Long consultId;
+
+    /** 关联医生确认诊断记录 ID（处方门禁追溯用） */
+    private Long diagnosisConfirmationId;
+
     /** 关联挂号单 ID */
     private Long appointmentId;
 
@@ -101,6 +107,8 @@ public class PrescriptionVO {
         vo.setId(head.getId());
         vo.setPrescriptionNo(head.getPrescriptionNo());
         vo.setVisitId(head.getVisitId());
+        vo.setConsultId(head.getConsultId());
+        vo.setDiagnosisConfirmationId(head.getDiagnosisConfirmationId());
         vo.setAppointmentId(head.getAppointmentId());
         vo.setPatientId(head.getPatientId());
         vo.setPatientName(patientName);

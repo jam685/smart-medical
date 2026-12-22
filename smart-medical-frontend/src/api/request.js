@@ -3,12 +3,14 @@ import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import router from '@/router'
 
-// 后端错误提示时，把 traceId 附在消息末尾，方便用户发给客服排查
+// 后端错误提示只向用户展示业务话术；traceId 仅打到控制台，供开发/客服排查时取用
 // 后端 ResponseBodyTraceAdvice 会在每个响应 Result 里填 traceId（成功/失败都有）
 function showErrorWithTrace(message, traceId) {
-  const hint = traceId ? `  [编号: ${traceId}]` : ''
+  if (traceId) {
+    console.debug('[request] traceId=', traceId, 'message=', message)
+  }
   ElMessage.error({
-    message: `${message || '请求失败'}${hint}`,
+    message: message || '请求失败',
     duration: 6000,
     showClose: true,
   })

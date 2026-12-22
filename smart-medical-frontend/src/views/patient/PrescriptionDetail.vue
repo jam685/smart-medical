@@ -9,13 +9,15 @@
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft } from '@element-plus/icons-vue'
-import { fetchPrescriptionByVisit } from '@/api/prescription'
+import { fetchPrescriptionByVisit, fetchConsultPrescriptions } from '@/api/prescription'
 
 const route = useRoute()
 const router = useRouter()
 
-/** 就诊进度 ID（路由参数） */
+/** 就诊进度 ID（线下就诊处方路由参数） */
 const visitId = route.params.visitId
+/** 在线问诊 ID（在线问诊处方路由参数） */
+const consultId = route.params.consultId
 
 /** 处方详情 VO */
 const rx = ref(null)
@@ -39,11 +41,16 @@ function formatTime(t) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-/** 加载处方详情 */
+/** 加载处方详情：线下就诊按 visitId，在线问诊按 consultId（展示最近一张） */
 async function loadDetail() {
   loading.value = true
   try {
-    rx.value = await fetchPrescriptionByVisit(visitId)
+    if (consultId) {
+      const list = await fetchConsultPrescriptions(consultId)
+      rx.value = (list && list.length) ? list[0] : null
+    } else {
+      rx.value = await fetchPrescriptionByVisit(visitId)
+    }
   } catch (e) {
     // 错误提示由请求拦截器统一处理
   } finally {
@@ -138,7 +145,7 @@ onMounted(loadDetail)
 
       <!-- 空状态 -->
       <div v-if="!loading && !rx" class="empty-state">
-        <p>该就诊暂无处方记录</p>
+        <p>{{ consultId ? '该在线问诊暂无处方记录' : '该就诊暂无处方记录' }}</p>
         <el-button type="primary" @click="goBack">返回列表</el-button>
       </div>
     </div>

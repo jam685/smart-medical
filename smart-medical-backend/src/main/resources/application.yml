@@ -81,9 +81,18 @@ caffeine:
 ai:
   # true=本地规则模拟回复（开发演示用，不发外部请求）；false=调用真实大模型（需配置 ai.llm）
   mock-mode: false
-  # 会话 State 存储：redis=Redis 持久化（重启后会话不丢，key: ai:session:{sessionId}，TTL 24h）
-  # 切回内存：把下面改成 memory（MemoryAiStateStore 仅在 memory 时生效）
-  state-store: redis
+  # 检查需求评估（assess）
+  check-assess:
+    # 指南检索最低相似度；低于该值视为指南未覆盖，不推荐检查
+    min-rag-score: 0.35
+    # 检查项目候选检索最多注入提示词的候选数（目录增长时保持提示词可控）
+    item-top-k: 15
+    # 检查项目候选检索最低综合分；低于该值的项目不进入候选
+    min-item-score: 0.2
+  # 会话 State 存储：mysql=MySQL 单一事实源（方案 B，推荐；Redis 仅作读缓存，重启不丢、无双写不一致）
+  #                   redis=Redis 为主 + 内存兜底（旧链路，跨存储双写，写入失败时两边会不一致）
+  #                   memory=纯内存（单元测试用，重启即丢）
+  state-store: mysql
   # Redis 故障时的降级熔断时长（秒）：失败后这段时间内直接走内存，不再尝试 Redis，避免每个请求都等待连接超时
   state-store-fallback-cooldown-seconds: 30
   # 语义缓存（P2 命中返回：相似问题直接回放缓存答案省 LLM token；shadow=true 退回影子统计）
@@ -106,6 +115,13 @@ ai:
     temperature: 0.7
     timeout-seconds: 60
     max-retries: 2
+    # 多模态视觉模型（检查报告图片解读）：OpenAI 兼容接口，qwen4-max
+    vision:
+      base-url: "https://dashscope.aliyuncs.com/compatible-mode/v1"   # 千问 OpenAI 兼容地址
+      api-key: "${AI_VISION_API_KEY:}"   # 视觉模型 API Key（本地密钥放 ai-secret.yml，不入库）
+      model: "qwen4-max"                 # 视觉模型名
+      temperature: 0.3                   # 报告解读用低温度，减少幻觉
+      timeout-seconds: 90                # 图片解读耗时较长，超时放宽
     # 向量模型配置（科室介绍库 RAG 向量化用）
     # 千问：填入 API Key 后启用 qwen3.7-text-embedding；api-key 留空则自动降级本地 BGE-small-zh-v1.5
     embedding:

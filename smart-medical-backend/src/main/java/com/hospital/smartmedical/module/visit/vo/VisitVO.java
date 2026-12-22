@@ -52,6 +52,9 @@ public class VisitVO {
     /** 状态中文描述（候诊/叫号/就诊中/已完成），由后端按 status 映射，前端不写死 */
     private String statusDesc;
 
+    /** 该就诊是否已开具处方（接诊管理据此区分“开处方”与“查看处方”） */
+    private Boolean hasPrescription;
+
     /** 挂号单号（联 sm_appointment 按 AppointmentVO 规则生成，无关联挂号时为 null） */
     private String orderNo;
 

@@ -24,6 +24,7 @@ import com.hospital.smartmedical.module.visit.mapper.VisitMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,6 +45,7 @@ import java.util.stream.Collectors;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OnlineConsultServiceImpl implements OnlineConsultService {
 
     private final OnlineConsultRecordMapper onlineConsultMapper;
@@ -442,6 +444,8 @@ public class OnlineConsultServiceImpl implements OnlineConsultService {
         msg.setImageUrl(imageUrl);
         msg.setCreatedAt(LocalDateTime.now());
         consultMessageMapper.insert(msg);
+        // 检查需求评估改为医生在问诊页主动触发（assess 接口）：患者消息不再自动生成待签发申请单，
+        // 避免未经医生审核的检查建议进入业务闭环。
         return msg;
     }
 

@@ -1,0 +1,59 @@
+[project]
+name = "smart-medical-ai"
+version = "1.0.0"
+description = "智慧医疗 AI 模块 - LangChain + LangGraph + FastAPI"
+requires-python = ">=3.11"
+
+dependencies = [
+    # Web Framework
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "sse-starlette>=2.1.0",
+
+    # LangChain / LangGraph
+    "langgraph>=0.2.60",
+    "langchain>=0.3.14",
+    "langchain-openai>=0.2.14",
+    "langchain-community>=0.3.14",
+    "langchain-milvus>=0.1.7",
+
+    # Database
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncmy>=0.2.9",
+    "alembic>=1.14.0",
+
+    # Redis
+    "redis[hiredis]>=5.2.0",
+
+    # HTTP Client (调用 Java 后端内部接口)
+    "httpx>=0.27.2",
+
+    # Config
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+
+    # Utils
+    "structlog>=24.4.0",
+    "tenacity>=9.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+embedding = [
+    "sentence-transformers>=3.3.0",
+    "FlagEmbedding>=1.2.0",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

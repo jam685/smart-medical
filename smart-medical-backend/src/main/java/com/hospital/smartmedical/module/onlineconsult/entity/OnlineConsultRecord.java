@@ -35,6 +35,12 @@ public class OnlineConsultRecord implements Serializable {
     /** 面诊状态：PENDING / REPLIED / CLOSED */
     private String status;
 
+    /**
+     * 检查闭环阶段：CONSULTING=面诊中 / CHECK_REQUESTED=已开检查 / CHECK_DONE=报告已上传 /
+     * REPORT_ANALYZED=报告已解读 / PRESCRIBED=已开处方 / FINISHED=结束
+     */
+    private String checkStage;
+
     /** 开始时间 */
     private LocalDateTime startTime;
 

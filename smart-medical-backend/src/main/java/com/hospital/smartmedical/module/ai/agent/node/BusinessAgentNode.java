@@ -8,7 +8,12 @@ import com.hospital.smartmedical.module.ai.agent.llm.LlmClientService;
 import com.hospital.smartmedical.module.ai.agent.llm.PromptTemplateLoader;
 import com.hospital.smartmedical.module.ai.agent.state.ChatMessage;
 import com.hospital.smartmedical.module.ai.agent.state.MedicalGraphState;
+import com.hospital.smartmedical.module.ai.agent.tool.AiToolRegistry;
 import com.hospital.smartmedical.module.ai.agent.tool.BusinessToolExecutor;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.bsc.langgraph4j.action.NodeAction;
@@ -36,6 +41,8 @@ import java.util.Set;
 public class BusinessAgentNode implements NodeAction<AgentState> {
 
     private final BusinessToolExecutor businessToolExecutor;
+    /** 工具注册表（tool calling 验证链路，仅只读工具） */
+    private final AiToolRegistry aiToolRegistry;
     /** 大模型客户端（意图识别/回复润色） */
     private final LlmClientService llmClientService;
     /** 提示词加载器（管理员端模板热更新） */
@@ -60,6 +67,11 @@ public class BusinessAgentNode implements NodeAction<AgentState> {
         MedicalGraphState g = state.<MedicalGraphState>value("graph")
                 .orElseThrow(() -> new IllegalStateException("缺少 graph 状态"));
         try {
+            // ★ tool calling 验证链路：先让模型自主判断是否调用只读工具（当前仅 query_progress）
+            //   命中则直接返回；未命中 / 被白名单拦截 / 执行异常，全部回退下方原有链路
+            if (tryToolCalling(g)) {
+                return Map.of("graph", g);
+            }
             // 1) 意图识别：LLM 为主（business-intent 模板），解析失败/UNKNOWN 回退关键词兜底
             String intent = classifyIntent(g);
             // 2) 业务工具执行（结构化结果写回图状态，供后续节点/审计使用）
@@ -238,6 +250,87 @@ public class BusinessAgentNode implements NodeAction<AgentState> {
     }
 
     // ===================== 回复润色 =====================
+
+    /**
+     * tool calling 验证链路：让模型自主决定是否调用只读工具。
+     *
+     * <p>流程：下发工具定义 → 模型返回 toolExecutionRequests → 白名单校验 →
+     * 复用 {@link BusinessToolExecutor} 执行 → 二次调用模型组织自然语言。</p>
+     *
+     * <p><b>兜底</b>：
+     * <ul>
+     *   <li>模型未返回工具请求 → 回退原意图识别链路；</li>
+     *   <li>返回多个工具请求 → 只执行第一个（防连续乱调）；</li>
+     *   <li>工具名不在白名单 / 会话无权限 → 拦截并回退；</li>
+     *   <li>任一环节异常 → 记录日志并回退，功能不退化。</li>
+     * </ul></p>
+     *
+     * @param g 图状态
+     * @return true=已由工具链路完成回复；false=需回退原链路
+     */
+    private boolean tryToolCalling(MedicalGraphState g) {
+        if (llmClientService.isMockMode()) {
+            return false;
+        }
+        List<ToolSpecification> tools = aiToolRegistry.toolsFor(g);
+        if (tools.isEmpty()) {
+            return false;
+        }
+        try {
+            ChatResponse response = llmClientService.chatWithTools(
+                    "你是医院互联网医院的 AI 客服助手。"
+                            + "只有当用户明确在查询自己（当前登录患者）的就诊进度时才调用工具；"
+                            + "询问挂号流程、所需材料、费用、科室介绍、用药建议等一律不调用工具。",
+                    g.getLastUserText() == null ? "" : g.getLastUserText(), tools);
+            AiMessage ai = response == null ? null : response.aiMessage();
+            if (ai == null || !ai.hasToolExecutionRequests()) {
+                return false;
+            }
+            List<ToolExecutionRequest> requests = ai.toolExecutionRequests();
+            if (requests.size() > 1) {
+                log.warn("[TOOL] 模型返回 {} 个工具请求，仅执行第一个（sid={}）", requests.size(), g.getSessionId());
+            }
+            ToolExecutionRequest request = requests.get(0);
+            if (!aiToolRegistry.isAllowed(request.name(), g)) {
+                log.warn("[TOOL] 白名单拦截：name={} sid={} role={} assistant={}",
+                        request.name(), g.getSessionId(), g.getRole(), g.isAssistantSession());
+                return false;
+            }
+            log.info("[TOOL] 模型选择工具 name={} args={} sid={}",
+                    request.name(), request.arguments(), g.getSessionId());
+            // 执行只读工具：患者身份取自登录态（g.patientId），不读取模型传入的任何患者标识
+            Map<String, Object> result = businessToolExecutor.execute(g, "PROGRESS");
+            String rawReply = String.valueOf(result.getOrDefault("reply", ""));
+            g.setLastBusinessResult(result);
+            Map<String, Object> card = extractCard(result);
+            g.setCurrentRoundCard(card);
+            // 二次调用：把真实查询结果交回模型组织话术（禁止模型编造数据）
+            String finalReply;
+            try {
+                String polished = llmClientService.chat(
+                        "你是医院互联网医院的 AI 客服助手。以下是系统查询到的真实数据，"
+                                + "请用简洁友好的中文复述给用户，不得增删或编造任何数据：",
+                        rawReply);
+                finalReply = (polished == null || polished.isBlank()) ? rawReply : polished.trim();
+            } catch (Exception e) {
+                log.warn("[TOOL] 结果润色失败，直接返回工具原文：{}", e.getMessage());
+                finalReply = rawReply;
+            }
+            g.setReply(finalReply);
+            g.setReplyDraft(finalReply);
+            g.setReplySource(ReplySource.BUSINESS);
+            g.setHasNewDraft(false);
+            ChatMessage aiMsg = new ChatMessage("AI", "TEXT", finalReply, null, LocalDateTime.now().format(TIME_FMT));
+            aiMsg.setCard(card);
+            g.getChatHistory().add(aiMsg);
+            g.setImageUrls(new ArrayList<>());
+            log.info("[TOOL] tool calling 完成 sid={} replyLen={}", g.getSessionId(), finalReply.length());
+            return true;
+        } catch (Exception e) {
+            log.warn("[TOOL] tool calling 失败，回退原链路（sid={}）：{}", g.getSessionId(), e.getMessage());
+            return false;
+        }
+    }
 
     /**
      * 业务回复 LLM 润色：渲染 business-polish 模板 → 调模型。

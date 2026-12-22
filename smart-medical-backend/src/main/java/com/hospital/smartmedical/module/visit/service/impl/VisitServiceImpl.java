@@ -15,6 +15,8 @@ import com.hospital.smartmedical.module.doctor.entity.Doctor;
 import com.hospital.smartmedical.module.doctor.mapper.DoctorMapper;
 import com.hospital.smartmedical.module.patient.entity.Patient;
 import com.hospital.smartmedical.module.patient.mapper.PatientMapper;
+import com.hospital.smartmedical.module.prescription.entity.Prescription;
+import com.hospital.smartmedical.module.prescription.mapper.PrescriptionMapper;
 import com.hospital.smartmedical.module.visit.entity.Visit;
 import com.hospital.smartmedical.module.visit.mapper.VisitMapper;
 import com.hospital.smartmedical.module.visit.service.VisitService;
@@ -48,6 +50,8 @@ public class VisitServiceImpl implements VisitService {
     private final PatientMapper patientMapper;
     /** 挂号 Mapper：联查挂号时间与单号 */
     private final AppointmentMapper appointmentMapper;
+    /** 处方 Mapper：接诊管理区分“开处方/查看处方” */
+    private final PrescriptionMapper prescriptionMapper;
     /** JSON 序列化器：解析与写入 progress_nodes */
     private final ObjectMapper objectMapper;
 
@@ -113,12 +117,22 @@ public class VisitServiceImpl implements VisitService {
                 : appointmentMapper.selectBatchIds(apptIds).stream()
                     .collect(Collectors.toMap(Appointment::getId, a -> a));
 
+        // 本页已开具处方的就诊 ID（一张处方按药品拆多行，这里按 visit_id 去重）
+        Set<Long> visitIds = records.stream().map(Visit::getId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> prescribedVisitIds = visitIds.isEmpty() ? Collections.emptySet()
+                : prescriptionMapper.selectList(new LambdaQueryWrapper<Prescription>()
+                        .in(Prescription::getVisitId, visitIds)
+                        .select(Prescription::getVisitId))
+                    .stream().map(Prescription::getVisitId).filter(Objects::nonNull).collect(Collectors.toSet());
+
         // 逐条解析 progress_nodes JSON 并组装 VO
         List<VisitVO> voList = records.stream()
                 .map(v -> VisitVO.of(v, doctorMap.get(v.getDoctorId()), patientMap.get(v.getPatientId()),
                         v.getAppointmentId() == null ? null : apptMap.get(v.getAppointmentId()),
                         parseProgressNodes(v.getProgressNodes())))
                 .collect(Collectors.toList());
+        voList.forEach(vo -> vo.setHasPrescription(prescribedVisitIds.contains(vo.getId())));
 
         return PageResult.of(result.getTotal(), voList, (int) result.getCurrent(), (int) result.getSize());
     }
@@ -147,7 +161,11 @@ public class VisitServiceImpl implements VisitService {
         if (appt != null && "CANCELLED".equals(appt.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND);
         }
-        return VisitVO.of(visit, doctor, patient, appt, parseProgressNodes(visit.getProgressNodes()));
+        VisitVO vo = VisitVO.of(visit, doctor, patient, appt, parseProgressNodes(visit.getProgressNodes()));
+        Long rxCount = prescriptionMapper.selectCount(new LambdaQueryWrapper<Prescription>()
+                .eq(Prescription::getVisitId, visit.getId()));
+        vo.setHasPrescription(rxCount != null && rxCount > 0);
+        return vo;
     }
 
     /**
@@ -191,7 +209,9 @@ public class VisitServiceImpl implements VisitService {
         // 追加进度节点（CALLING/IN_PROGRESS/FINISHED 各自追加；WAITING 不追加）
         String nodeName = STATUS_TO_NODE.get(status);
         if (nodeName != null) {
-            List<Map<String, Object>> nodes = parseProgressNodes(visit.getProgressNodes());
+            // 必须拷贝为可变列表：progress_nodes 为空或非法 JSON 时 parseProgressNodes 返回不可变空列表，
+            // 直接 add 会抛 UnsupportedOperationException，导致叫号/接诊/完成就诊接口 500
+            List<Map<String, Object>> nodes = new ArrayList<>(parseProgressNodes(visit.getProgressNodes()));
             Map<String, Object> node = new LinkedHashMap<>();
             node.put("name", nodeName);
             node.put("time", LocalDateTime.now().format(NODE_TIME_FMT));

@@ -14,6 +14,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft, Check, MagicStick } from '@element-plus/icons-vue'
 import { fetchMyDoctors, createConsult } from '@/api/onlineconsult'
 import { fetchPreConsultHistory } from '@/api/preconsult'
+import { fetchAiChatSummary } from '@/api/aiagent'
 import { useUserStore } from '@/stores/user'
 
 const userStore = useUserStore()
@@ -133,25 +134,39 @@ onMounted(async () => {
   }
 
   // 尝试从 localStorage 读取 AI 预问诊 sessionId 并预填
+  // 优先用预问诊页（AiChat.vue）写的 ai_sid_ 前缀，没有再兜底客服（AiRobotDialog.vue）的 cs_sid_
   const userId = userStore.user?.id
-  const key = userId ? `ai_cs_sid_${userId}` : ''
-  const sid = key ? localStorage.getItem(key) : ''
+  let sid = ''
+  if (userId) {
+    sid = localStorage.getItem(`ai_sid_${userId}`) || localStorage.getItem(`cs_sid_${userId}`) || ''
+  }
   if (sid) {
     preConsultSessionId.value = sid
     try {
-      const history = await fetchPreConsultHistory(sid)
-      if (history && history.length > 0) {
-        const patientMsgs = history
-          .filter(m => m.sender === 'PATIENT' && m.content)
-          .map(m => m.content.trim())
-          .filter(Boolean)
-        if (patientMsgs.length > 0) {
-          // 取首句作为主诉（截断到 30 字），剩下的作为病情描述
-          const first = patientMsgs[0]
-          const rest = patientMsgs.slice(1).join('；')
-          form.value.chiefComplaint = first.length > 30 ? first.slice(0, 30) + '…' : first
-          form.value.description = rest || first
-          preFilled.value = `检测到您刚刚和 AI 助手聊过症状，已自动预填（${patientMsgs.length} 条），可直接提交或再补充几句`
+      // 优先用模型归纳/压缩后的症状摘要预填（比原话拼接更精炼、结构化），
+      // 摘要为空时回退到历史消息拼接
+      const summary = await fetchAiChatSummary(sid)
+      if (summary && summary.symptomSummary) {
+        const text = summary.symptomSummary.trim()
+        form.value.chiefComplaint = text.length > 30 ? text.slice(0, 30) + '…' : text
+        form.value.description = text
+        const deptNote = summary.suggestDept ? `（建议科室：${summary.suggestDept}）` : ''
+        preFilled.value = `已自动预填 AI 归纳的病情摘要${deptNote}，可直接提交或再补充几句`
+      } else {
+        const history = await fetchPreConsultHistory(sid)
+        if (history && history.length > 0) {
+          const patientMsgs = history
+            .filter(m => m.sender === 'PATIENT' && m.content)
+            .map(m => m.content.trim())
+            .filter(Boolean)
+          if (patientMsgs.length > 0) {
+            // 取首句作为主诉（截断到 30 字），剩下的作为病情描述
+            const first = patientMsgs[0]
+            const rest = patientMsgs.slice(1).join('；')
+            form.value.chiefComplaint = first.length > 30 ? first.slice(0, 30) + '…' : first
+            form.value.description = rest || first
+            preFilled.value = `检测到您刚刚和 AI 助手聊过症状，已自动预填（${patientMsgs.length} 条），可直接提交或再补充几句`
+          }
         }
       }
     } catch (_e) {

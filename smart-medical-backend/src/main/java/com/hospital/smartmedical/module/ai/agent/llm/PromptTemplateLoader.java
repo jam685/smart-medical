@@ -37,7 +37,6 @@ public class PromptTemplateLoader {
     private static final Map<String, String[]> BUILTIN_TEMPLATES = Map.ofEntries(
             Map.entry("patient-dialog", new String[]{"PATIENT", "患者预问诊 Agent"}),
             Map.entry("doctor-assist", new String[]{"DOCTOR", "医生辅助 Agent"}),
-            Map.entry("business", new String[]{"PATIENT", "业务助手 Agent"}),
             Map.entry("business-intent", new String[]{"PATIENT", "业务意图识别 Agent"}),
             Map.entry("business-polish", new String[]{"PATIENT", "业务回复润色 Agent"}),
             Map.entry("assistant-dialog", new String[]{"PATIENT", "数字医生小林对话 Agent"}),
@@ -45,7 +44,8 @@ public class PromptTemplateLoader {
             Map.entry("assistant-polish", new String[]{"PATIENT", "小林回复润色 Agent"}),
             Map.entry("doctor-dialog", new String[]{"DOCTOR", "医生端数字医生小林对话 Agent"}),
             Map.entry("doctor-intent", new String[]{"DOCTOR", "医生端小林意图识别 Agent"}),
-            Map.entry("doctor-polish", new String[]{"DOCTOR", "医生端小林回复润色 Agent"}));
+            Map.entry("doctor-polish", new String[]{"DOCTOR", "医生端小林回复润色 Agent"}),
+            Map.entry("check-assess", new String[]{"DOCTOR", "检查需求评估 Agent"}));
 
     /** 占位符正则 {var} */
     private static final Pattern VAR_PATTERN = Pattern.compile("\\{(\\w+)}");

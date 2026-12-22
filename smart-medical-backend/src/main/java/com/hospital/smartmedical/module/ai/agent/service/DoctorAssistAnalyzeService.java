@@ -51,9 +51,12 @@ import java.util.function.Consumer;
  *
  * <p>患者每发新消息，前端自动调用分析：装配上下文（患者档案脱敏 + 预问诊摘要 +
  * 历史病历 + 本次问诊对话）→ 临床指南库 RAG 检索 → doctor-analyze 提示词 → LLM 一次调用
- * 输出严格 JSON（信息充足度/缺失项/引导追问草稿/病情分析/就诊建议/处方建议）→
+ * 输出严格 JSON（信息充足度/缺失项/病情分析/就诊建议/处方建议）→
  * 处方药品名对历史处方表模糊匹配标注「本院开过」→ 分析结果留痕草稿表 + 审计日志（PENDING 待人工审核）→
  * 返回结构化结果。分析全程不写正式处方表。</p>
+ *
+ * <p>患者回复草稿统一由「检查需求评估」模块生成与持久化；本服务不再生成、返回或缓存
+ * draftReply，避免重复模型输出与第二份草稿数据。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -92,7 +95,7 @@ public class DoctorAssistAnalyzeService {
      *
      * @param doctorId  当前登录医生 ID
      * @param consultId 问诊记录 ID
-     * @return 结构化分析结果（信息充足度/缺失项/草稿/诊断/建议/处方建议 + 患者档案区数据）
+     * @return 结构化分析结果（信息充足度/缺失项/诊断/建议/处方建议 + 患者档案区数据；不含回复草稿）
      */
     public Map<String, Object> analyze(Long doctorId, Long consultId) {
         AnalysisSession session = prepare(doctorId, consultId);
@@ -115,7 +118,7 @@ public class DoctorAssistAnalyzeService {
      *
      * @param session  预装配的分析上下文
      * @param onField  顶层字段完成回调（字段名 + JSON 节点）
-     * @param onToken  文本字段增量回调（draftReply 打字机效果）
+     * @param onToken  兼容保留的文本增量回调（已不再有 draftReply 字段，不会收到草稿 token）
      * @return 完整结构化分析结果（同非流式）
      */
     public Map<String, Object> streamAnalyze(AnalysisSession session,
@@ -252,7 +255,6 @@ public class DoctorAssistAnalyzeService {
         result.put("consultId", session.getRecord().getId());
         result.put("sufficiency", textOf(analysis, "sufficiency", "INSUFFICIENT"));
         result.put("missingItems", toStringList(analysis.get("missingItems")));
-        result.put("draftReply", textOf(analysis, "draftReply", ""));
         result.put("diagnosis", textOf(analysis, "diagnosis", ""));
         result.put("advice", textOf(analysis, "advice", ""));
         result.put("prescription", toDrugList(analysis.get("prescription")));
@@ -348,46 +350,28 @@ public class DoctorAssistAnalyzeService {
     }
 
     /**
-     * 预问诊摘要：
-     * 1) 优先使用问诊记录上关联的 pre_consult_session_id 做**精确匹配**——患者走过 AI 预问诊后
-     *    发起问诊时会带上这个 sessionId，保证回溯到正确的那次预问诊；
-     * 2) 没有关联 sessionId 时，fallback 到「按 patientId 取最近一次 session」（兼容历史问诊和
-     *    未经过 AI 预问诊的患者，至少不会丢失已有数据）；
-     * 3) 只拼患者发言（sender=PATIENT），过滤掉 AI 助手的引导话术。
+     * 预问诊摘要：只取患者发言（sender=PATIENT），且仅使用问诊上关联的 sessionId。
+     *
+     * <p>未关联预问诊 session 的问诊不再回退到患者最近一次预问诊，避免旧问诊的
+     * 预问诊摘要（如历史呼吸道症状、异常体温记录）串入本次面诊，造成评估误判。</p>
      */
     private String buildPreConsultSummary(OnlineConsultRecord record) {
         if (record == null || record.getPatientId() == null) {
             return "";
         }
-        List<PreConsult> recent;
         String targetSession = record.getPreConsultSessionId();
-        if (targetSession != null && !targetSession.isBlank()) {
-            // 精确关联：问诊上存了 sessionId，只取该 session 的记录
-            recent = preConsultMapper.selectList(
-                    new LambdaQueryWrapper<PreConsult>()
-                            .eq(PreConsult::getPatientId, record.getPatientId())
-                            .eq(PreConsult::getSessionId, targetSession)
-                            .orderByAsc(PreConsult::getId));
-        } else {
-            // 兜底：取该患者最近一次 session
-            List<PreConsult> all = preConsultMapper.selectList(
-                    new LambdaQueryWrapper<PreConsult>()
-                            .eq(PreConsult::getPatientId, record.getPatientId())
-                            .orderByDesc(PreConsult::getId)
-                            .last("LIMIT 50"));
-            if (all.isEmpty()) {
-                return "";
-            }
-            targetSession = all.get(0).getSessionId();
-            recent = all;
+        if (targetSession == null || targetSession.isBlank()) {
+            return "";
         }
+        List<PreConsult> recent = preConsultMapper.selectList(
+                new LambdaQueryWrapper<PreConsult>()
+                        .eq(PreConsult::getPatientId, record.getPatientId())
+                        .eq(PreConsult::getSessionId, targetSession)
+                        .orderByAsc(PreConsult::getId));
         // 收集该 session 的 PATIENT 发言（最多 5 条，按顺序）
         StringBuilder sb = new StringBuilder();
         int count = 0;
         for (PreConsult p : recent) {
-            if (!targetSession.equals(p.getSessionId())) {
-                break;
-            }
             if (!"PATIENT".equalsIgnoreCase(p.getSender()) || p.getContent() == null || p.getContent().isBlank()) {
                 continue;
             }
@@ -467,7 +451,6 @@ public class DoctorAssistAnalyzeService {
         ArrayNode missing = node.putArray("missingItems");
         missing.add("症状持续时间");
         missing.add("加重或缓解因素");
-        node.put("draftReply", "您好，为了更准确地判断您的情况，能否补充一下症状持续的时间，以及有没有加重或缓解的因素？");
         node.put("diagnosis", "");
         node.put("advice", "");
         node.putArray("prescription");
@@ -484,7 +467,6 @@ public class DoctorAssistAnalyzeService {
         if (patientMsgs >= 2) {
             node.put("sufficiency", "SUFFICIENT");
             node.putArray("missingItems");
-            node.put("draftReply", "您好，结合您描述的情况，初步考虑常见病症，建议按医嘱用药并注意休息，如症状加重请及时复诊。");
             node.put("diagnosis", "【mock】根据患者描述（" + abbreviate(latestMessage) + "），初步考虑常见病症，建议结合面诊进一步确认。");
             node.put("advice", "【mock】注意休息、多饮水，观察症状变化；如加重及时来院复诊。");
             ArrayNode drugs = node.putArray("prescription");
@@ -501,7 +483,6 @@ public class DoctorAssistAnalyzeService {
             missing.add("症状持续时间");
             missing.add("是否发热及体温");
             missing.add("既往病史与药物过敏史");
-            node.put("draftReply", "您好，为了更准确地判断您的情况，请补充：1）症状持续多久了？2）有没有发热，体温多少？3）以前有什么基础疾病，有没有药物过敏？");
             node.put("diagnosis", "");
             node.put("advice", "");
             node.putArray("prescription");
@@ -604,6 +585,8 @@ public class DoctorAssistAnalyzeService {
         try {
             JsonNode node = objectMapper.readTree(latest.getContent());
             Map<String, Object> result = objectMapper.convertValue(node, Map.class);
+            // 兼容旧缓存：历史上 ANALYSIS 草稿带有 draftReply；该字段已废弃，读取时兜底剔除
+            result.remove("draftReply");
             // 附加元数据，前端可以显示「v3 · 5 分钟前 · 患者未发新消息」
             result.put("_cached", true);
             result.put("_version", latest.getVersion());
@@ -729,10 +712,11 @@ public class DoctorAssistAnalyzeService {
         }
         try {
             LocalDate birth = LocalDate.parse(idCard.substring(6, 14), DateTimeFormatter.ofPattern("yyyyMMdd"));
-            if (birth.isAfter(LocalDate.now())) {
+            if (birth.isAfter(LocalDate.now()) || birth.getYear() < 1900) {
                 return 0;
             }
-            return Period.between(birth, LocalDate.now()).getYears();
+            int years = Period.between(birth, LocalDate.now()).getYears();
+            return years > 120 ? 0 : years;
         } catch (Exception e) {
             return 0;
         }

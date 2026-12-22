@@ -9,7 +9,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication
 @EnableCaching
 @EnableScheduling
-@MapperScan("com.hospital.smartmedical.module.**.mapper")
+@MapperScan({"com.hospital.smartmedical.module.**.mapper", "com.hospital.smartmedical.module.ai.agent.check"})
 public class SmartMedicalApplication {
     public static void main(String[] args) {
         SpringApplication.run(SmartMedicalApplication.class, args);

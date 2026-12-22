@@ -374,7 +374,7 @@ onMounted(() => {
           </el-button>
           <el-button v-if="v.status === 'IN_PROGRESS'" plain size="small" @click="finishVisit(v)">完成就诊</el-button>
           <el-button v-if="v.status === 'FINISHED'" plain type="primary" size="small" @click="openRxDialog(v)">
-            <el-icon class="el-icon--left"><Document /></el-icon>查看处方
+            <el-icon class="el-icon--left"><component :is="v.hasPrescription ? Document : Edit" /></el-icon>{{ v.hasPrescription ? '查看处方' : '开处方' }}
           </el-button>
         </div>
       </div>
@@ -425,7 +425,14 @@ onMounted(() => {
           <el-input v-model="rxDiagnosis" :disabled="!!existingRx" placeholder="如：2型糖尿病、急性上呼吸道感染" />
         </el-form-item>
         <el-form-item label="医嘱">
-          <el-input v-model="rxAdvice" :disabled="!!existingRx" type="textarea" :rows="2" placeholder="如：控制饮食，定期监测血糖，适量运动" />
+          <el-input
+            v-model="rxAdvice"
+            :disabled="!!existingRx"
+            type="textarea"
+            :autosize="{ minRows: 4, maxRows: 8 }"
+            resize="vertical"
+            placeholder="如：控制饮食，定期监测血糖，适量运动"
+          />
         </el-form-item>
 
         <div class="rx-items-head">

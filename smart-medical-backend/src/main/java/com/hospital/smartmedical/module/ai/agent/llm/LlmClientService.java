@@ -2,6 +2,12 @@ package com.hospital.smartmedical.module.ai.agent.llm;
 
 import com.hospital.smartmedical.module.ai.agent.config.AiModelConfigProvider;
 import com.hospital.smartmedical.module.ai.agent.config.LlmConfig;
+import com.hospital.smartmedical.module.ai.agent.config.VisionConfig;
+import dev.langchain4j.data.message.Content;
+import dev.langchain4j.data.message.ImageContent;
+import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.TextContent;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.response.ChatResponse;
@@ -15,8 +21,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -36,11 +45,18 @@ public class LlmClientService {
 
     private final LlmConfig config;
 
+    /** 视觉模型配置（检查报告图片解读，qwen4-max） */
+    private final VisionConfig visionConfig;
+
     /** 模型配置提供者：优先使用 sm_model_config 表中启用的聊天模型，管理端修改后热更新 */
     private final AiModelConfigProvider modelConfigProvider;
 
     /** 当前模型客户端对应的配置签名（签名变化即重建 ChatModel，实现热更新） */
     private volatile String modelSignature;
+
+    /** 视觉模型客户端（懒加载；配置签名变化时重建） */
+    private volatile ChatModel visionChatModel;
+    private volatile String visionSignature;
 
     /** 是否 mock 模式（application.yml ai.mock-mode） */
     @Value("${ai.mock-mode:true}")
@@ -73,10 +89,162 @@ public class LlmClientService {
     }
 
     /**
+     * 对话记忆压缩：由大模型把「已有诊断摘要 + 新增对话」合并压缩为一段新的诊断摘要。
+     *
+     * <p>用于替代"原话无限拼接"的摘要方式：只保留主诉、病程、症状特点、伴随症状、
+     * 既往史、用药与检查等关键信息；不输出诊断结论，不编造未提及内容。</p>
+     *
+     * @param existingSummary  已有诊断摘要（可空）
+     * @param conversationText 本次待压缩的对话文本（患者/AI 交替）
+     * @return 压缩后的诊断摘要；模型返回空时返回 null
+     */
+    public String summarizeConversation(String existingSummary, String conversationText) {
+        String system = "你是医疗预问诊对话记录员。请将【已有诊断摘要】与【新增对话】合并压缩为一段不超过300字的诊断摘要。"
+                + "必须保留：主诉、起病时间与病程、症状部位/性质/程度、伴随症状、加重或缓解因素、"
+                + "既往史、用药与检查情况、患者基本信息（如已提及）。"
+                + "严格客观归纳，不得给出诊断结论，不得编造未提及的信息；"
+                + "只输出摘要正文，不要解释、不要JSON、不要Markdown。";
+        String user = "【已有诊断摘要】\n"
+                + (existingSummary == null || existingSummary.isBlank() ? "（无）" : existingSummary)
+                + "\n\n【新增对话】\n" + conversationText;
+        String summary = chat(system, user);
+        return summary == null || summary.isBlank() ? null : summary.trim();
+    }
+
+    /**
+     * 带工具定义的单轮对话（tool calling 验证链路）。
+     *
+     * <p>把工具定义随请求下发，由模型自行决定是否返回 {@code toolExecutionRequests}；
+     * 调用方必须对返回的工具名做白名单校验后再执行（模型可能返回未注册的工具）。</p>
+     *
+     * @param systemPrompt 系统提示词
+     * @param userContent  用户内容
+     * @param tools        可用工具定义（非空）
+     * @return 模型响应（可能包含工具调用请求）
+     */
+    public dev.langchain4j.model.chat.response.ChatResponse chatWithTools(
+            String systemPrompt, String userContent,
+            java.util.List<dev.langchain4j.agent.tool.ToolSpecification> tools) {
+        var request = dev.langchain4j.model.chat.request.ChatRequest.builder()
+                .messages(dev.langchain4j.data.message.SystemMessage.from(systemPrompt),
+                        dev.langchain4j.data.message.UserMessage.from(userContent))
+                .toolSpecifications(tools)
+                .build();
+        long start = System.nanoTime();
+        var response = model().chat(request);
+        long costMs = (System.nanoTime() - start) / 1_000_000;
+        int toolReqCount = response.aiMessage() == null || !response.aiMessage().hasToolExecutionRequests()
+                ? 0 : response.aiMessage().toolExecutionRequests().size();
+        log.info("[LLM] chatWithTools tools={} toolRequests={} costMs={}",
+                tools.size(), toolReqCount, costMs);
+        return response;
+    }
+
+    /**
      * 图文输入生成（阶段 A mock 模式直接把图片地址作为提示词上下文，真实多模态调用后续阶段接入）。
      */
     public String chatWithImages(String systemPrompt, String userContent, List<String> imageUrls) {
         return doChat(systemPrompt, userContent, imageUrls, null);
+    }
+
+    /**
+     * 多模态图片解读（检查报告分析）：把图片转 base64 data URI 交给视觉模型，返回解读文本。
+     *
+     * <p>DashScope 无法访问本机 localhost 图片地址，因此本地文件必须转 base64 内联发送；
+     * 已是 http(s) 公网地址的图片直接传 URL。</p>
+     *
+     * @param systemPrompt 系统提示词（解读要求与合规约束）
+     * @param userText     用户文本补充（可空）
+     * @param imagePaths   图片路径列表（本地文件路径或 http 地址）
+     * @return 模型解读文本
+     */
+    public String analyzeImages(String systemPrompt, String userText, List<String> imagePaths) {
+        if (imagePaths == null || imagePaths.isEmpty()) {
+            throw new IllegalArgumentException("多模态解读至少需要一张图片");
+        }
+        List<Content> contents = new ArrayList<>();
+        if (userText != null && !userText.isBlank()) {
+            contents.add(TextContent.from(userText));
+        }
+        for (String image : imagePaths) {
+            contents.add(ImageContent.from(toImageDataUri(image)));
+        }
+        long start = System.nanoTime();
+        ChatResponse response = visionModel().chat(SystemMessage.from(systemPrompt), UserMessage.from(contents));
+        String text = response.aiMessage() == null ? "" : response.aiMessage().text();
+        long costMs = (System.nanoTime() - start) / 1_000_000;
+        log.info("[LLM] vision analyzeImages images={} replyLen={} costMs={}",
+                imagePaths.size(), text == null ? 0 : text.length(), costMs);
+        return text;
+    }
+
+    /**
+     * 懒加载视觉模型客户端（配置签名变化时重建）。
+     *
+     * @return 视觉 ChatModel
+     */
+    private ChatModel visionModel() {
+        String signature = visionConfig.getBaseUrl() + "|" + visionConfig.getApiKey() + "|" + visionConfig.getModel();
+        ChatModel current = visionChatModel;
+        if (current != null && signature.equals(visionSignature)) {
+            return current;
+        }
+        synchronized (this) {
+            if (!signature.equals(visionSignature)) {
+                visionChatModel = OpenAiChatModel.builder()
+                        .baseUrl(visionConfig.getBaseUrl())
+                        .apiKey(visionConfig.getApiKey())
+                        .modelName(visionConfig.getModel())
+                        .temperature(visionConfig.getTemperature())
+                        .timeout(Duration.ofSeconds(visionConfig.getTimeoutSeconds()))
+                        .build();
+                visionSignature = signature;
+                log.info("构建视觉模型：model={}, baseUrl={}", visionConfig.getModel(), visionConfig.getBaseUrl());
+            }
+        }
+        return visionChatModel;
+    }
+
+    /**
+     * 图片路径转 base64 data URI（http 地址原样返回）。
+     *
+     * @param image 本地文件路径或 http(s) 地址
+     * @return data URI（如 data:image/jpeg;base64,...）或原始 http 地址
+     */
+    private String toImageDataUri(String image) {
+        if (image == null || image.isBlank()) {
+            throw new IllegalArgumentException("图片路径为空");
+        }
+        if (image.startsWith("http://") || image.startsWith("https://")) {
+            return image;
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(Path.of(image));
+            String mime = imageMimeType(image);
+            return "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        } catch (Exception e) {
+            throw new IllegalStateException("图片读取失败：" + image, e);
+        }
+    }
+
+    /**
+     * 按扩展名推断图片 MIME 类型（默认 jpeg）。
+     *
+     * @param path 文件路径
+     * @return MIME 类型
+     */
+    private String imageMimeType(String path) {
+        String lower = path.toLowerCase();
+        if (lower.endsWith(".png")) {
+            return "image/png";
+        }
+        if (lower.endsWith(".webp")) {
+            return "image/webp";
+        }
+        if (lower.endsWith(".gif")) {
+            return "image/gif";
+        }
+        return "image/jpeg";
     }
 
     /**

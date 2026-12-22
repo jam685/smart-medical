@@ -4,7 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hospital.smartmedical.common.enums.Role;
 import com.hospital.smartmedical.common.exception.BizException;
 import com.hospital.smartmedical.common.result.ErrorCode;
+import com.hospital.smartmedical.module.ai.agent.check.DiagnosisConfirmation;
+import com.hospital.smartmedical.module.ai.agent.check.DiagnosisConfirmationService;
 import com.hospital.smartmedical.module.doctor.mapper.DoctorMapper;
+import com.hospital.smartmedical.module.onlineconsult.entity.OnlineConsultRecord;
+import com.hospital.smartmedical.module.onlineconsult.mapper.OnlineConsultRecordMapper;
 import com.hospital.smartmedical.module.patient.mapper.PatientMapper;
 import com.hospital.smartmedical.module.prescription.entity.Prescription;
 import com.hospital.smartmedical.module.prescription.mapper.PrescriptionMapper;
@@ -45,6 +49,10 @@ public class PrescriptionServiceImpl implements PrescriptionService {
     private final DoctorMapper doctorMapper;
     /** 患者 Mapper：联查患者姓名 */
     private final PatientMapper patientMapper;
+    /** 处方门禁：已进入检查评估流程的患者必须有医生确认诊断 */
+    private final DiagnosisConfirmationService diagnosisConfirmationService;
+    /** 在线问诊 Mapper：在线问诊直接开方时校验问诊归属 */
+    private final OnlineConsultRecordMapper onlineConsultRecordMapper;
 
     /** 处方编号前缀 */
     private static final String RX_PREFIX = "RX";
@@ -54,6 +62,52 @@ public class PrescriptionServiceImpl implements PrescriptionService {
      */
     private String genPrescriptionNo() {
         return RX_PREFIX + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
+    }
+
+    /**
+     * 解析患者-医生当前就诊（最新一条且状态为 IN_PROGRESS / FINISHED）。
+     *
+     * <p>与在线问诊 chatEnabled 的口径保持一致：在线问诊只有在该就诊已接诊后才能进行，
+     * 因此在线问诊开方应归属于这次就诊，防止「在线问诊已开方、接诊管理还能再开」。</p>
+     */
+    private Visit currentVisitFor(Long patientId, Long doctorId) {
+        if (patientId == null || doctorId == null) {
+            return null;
+        }
+        Visit visit = visitMapper.selectOne(new LambdaQueryWrapper<Visit>()
+                .eq(Visit::getPatientId, patientId)
+                .eq(Visit::getDoctorId, doctorId)
+                .orderByDesc(Visit::getCreatedAt)
+                .orderByDesc(Visit::getId)
+                .last("LIMIT 1"));
+        if (visit == null) {
+            return null;
+        }
+        String status = visit.getStatus();
+        if ("IN_PROGRESS".equalsIgnoreCase(status) || "FINISHED".equalsIgnoreCase(status)) {
+            return visit;
+        }
+        return null;
+    }
+
+    /** 该就诊是否已开具过处方 */
+    private boolean hasPrescriptionForVisit(Long visitId) {
+        if (visitId == null) {
+            return false;
+        }
+        Long count = prescriptionMapper.selectCount(new LambdaQueryWrapper<Prescription>()
+                .eq(Prescription::getVisitId, visitId));
+        return count != null && count > 0;
+    }
+
+    /** 该在线问诊是否已开具过处方 */
+    private boolean hasPrescriptionForConsult(Long consultId) {
+        if (consultId == null) {
+            return false;
+        }
+        Long count = prescriptionMapper.selectCount(new LambdaQueryWrapper<Prescription>()
+                .eq(Prescription::getConsultId, consultId));
+        return count != null && count > 0;
     }
 
     /**
@@ -87,6 +141,19 @@ public class PrescriptionServiceImpl implements PrescriptionService {
         if (role == Role.DOCTOR && !visit.getDoctorId().equals(userId)) {
             throw new BizException(ErrorCode.FORBIDDEN);
         }
+        // 防重复：同一就诊只能有一张处方（无论处方来自接诊管理还是在线问诊检查闭环）
+        if (hasPrescriptionForVisit(visitId)) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "该就诊已开具处方，请勿重复开具");
+        }
+        // 处方门禁：进入过新检查评估流程的患者，必须先由医生确认诊断
+        DiagnosisConfirmation confirmedDiagnosis = null;
+        if (role == Role.DOCTOR) {
+            confirmedDiagnosis = diagnosisConfirmationService.assertPrescriptionAllowed(visit.getPatientId(), userId);
+        }
+        // 强制使用医生确认诊断：进入新检查评估流程后，处方诊断不再采用请求中的自由文本
+        if (confirmedDiagnosis != null) {
+            diagnosis = confirmedDiagnosis.getDiagnosis();
+        }
         // 至少一种药品
         if (CollectionUtils.isEmpty(items)) {
             throw new BizException("处方至少包含一种药品");
@@ -98,6 +165,7 @@ public class PrescriptionServiceImpl implements PrescriptionService {
             Prescription p = new Prescription();
             p.setPrescriptionNo(prescriptionNo);
             p.setVisitId(visitId);
+            p.setDiagnosisConfirmationId(confirmedDiagnosis == null ? null : confirmedDiagnosis.getId());
             p.setAppointmentId(visit.getAppointmentId());
             p.setPatientId(visit.getPatientId());
             p.setDoctorId(visit.getDoctorId());
@@ -122,6 +190,166 @@ public class PrescriptionServiceImpl implements PrescriptionService {
         log.info("处方开具成功: prescriptionNo={}, visitId={}, doctorId={}, items={}",
                 prescriptionNo, visitId, userId, rows.size());
         return buildVo(rows);
+    }
+
+    /**
+     * 在线问诊直接开具处方（须已有医生确认诊断，诊断强制使用确认诊断）。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public PrescriptionVO createConsultPrescription(Long consultId, String advice,
+                                                    List<PrescriptionVO.Item> items, Long userId, Role role) {
+        if (role != Role.DOCTOR) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (consultId == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "缺少问诊记录");
+        }
+        OnlineConsultRecord consult = onlineConsultRecordMapper.selectById(consultId);
+        if (consult == null) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        if (!consult.getDoctorId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if ("CLOSED".equalsIgnoreCase(consult.getStatus())) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "问诊已关闭，不能开具处方");
+        }
+        DiagnosisConfirmation confirmed = diagnosisConfirmationService.getLatestConfirmedForConsult(consultId);
+        if (confirmed == null || !userId.equals(confirmed.getDoctorId())) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "请先由接诊医生确认诊断后再开具处方");
+        }
+        if (CollectionUtils.isEmpty(items)) {
+            throw new BizException("处方至少包含一种药品");
+        }
+        // 防重复：同一在线问诊 / 当前就诊只能有一张处方，避免与「接诊管理」入口重复开方
+        if (hasPrescriptionForConsult(consultId)) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "该问诊已开具处方，请勿重复开具");
+        }
+        Visit currentVisit = currentVisitFor(consult.getPatientId(), consult.getDoctorId());
+        if (currentVisit != null && hasPrescriptionForVisit(currentVisit.getId())) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "本次就诊已开具处方，请勿重复开具");
+        }
+        String finalAdvice = advice == null ? confirmed.getAdvice() : advice.trim();
+        String prescriptionNo = genPrescriptionNo();
+        List<Prescription> rows = new ArrayList<>();
+        for (PrescriptionVO.Item it : items) {
+            Prescription p = new Prescription();
+            p.setPrescriptionNo(prescriptionNo);
+            p.setConsultId(consultId);
+            // 关联当前就诊：让接诊管理按 visit_id 能查到这张处方并只读展示
+            p.setVisitId(currentVisit == null ? null : currentVisit.getId());
+            p.setDiagnosisConfirmationId(confirmed.getId());
+            p.setAppointmentId(currentVisit == null ? null : currentVisit.getAppointmentId());
+            p.setPatientId(consult.getPatientId());
+            p.setDoctorId(userId);
+            p.setDepartment(consult.getDepartment());
+            // 诊断强制取自医生确认诊断；医嘱可用医生本次填写（空则回退确认建议）
+            p.setDiagnosis(confirmed.getDiagnosis());
+            p.setAdvice(finalAdvice == null ? "" : finalAdvice);
+            p.setStatus("ISSUED");
+            p.setDrugName(it.getDrugName());
+            p.setSpecification(it.getSpecification());
+            p.setDosage(it.getDosage());
+            p.setFrequency(it.getFrequency());
+            p.setDays(it.getDays());
+            p.setQuantity(it.getQuantity());
+            p.setUsageMethod(it.getUsageMethod());
+            p.setRemark(it.getRemark());
+            p.setCreatedAt(LocalDateTime.now());
+            p.setUpdatedAt(LocalDateTime.now());
+            prescriptionMapper.insert(p);
+            rows.add(p);
+        }
+        log.info("在线问诊处方开具成功: prescriptionNo={}, consultId={}, visitId={}, doctorId={}, confirmationId={}, items={}",
+                prescriptionNo, consultId, currentVisit == null ? null : currentVisit.getId(), userId, confirmed.getId(), rows.size());
+        return buildVo(rows);
+    }
+
+    /**
+     * 按在线问诊查询处方列表（归属校验：患者本人 / 接诊医生本人 / 管理员）。
+     */
+    @Override
+    public List<PrescriptionVO> listByConsult(Long consultId, Long userId, Role role) {
+        OnlineConsultRecord consult = onlineConsultRecordMapper.selectById(consultId);
+        if (consult == null) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        if (role == Role.PATIENT && !consult.getPatientId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (role == Role.DOCTOR && !consult.getDoctorId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (role != Role.PATIENT && role != Role.DOCTOR && role != Role.ADMIN) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        List<Prescription> list = prescriptionMapper.selectList(new LambdaQueryWrapper<Prescription>()
+                .eq(Prescription::getConsultId, consultId)
+                .orderByDesc(Prescription::getCreatedAt));
+        Set<String> noSet = new LinkedHashSet<>();
+        for (Prescription p : list) {
+            noSet.add(p.getPrescriptionNo());
+        }
+        List<PrescriptionVO> result = new ArrayList<>();
+        for (String no : noSet) {
+            List<Prescription> rows = new ArrayList<>();
+            for (Prescription p : list) {
+                if (no.equals(p.getPrescriptionNo())) {
+                    rows.add(p);
+                }
+            }
+            result.add(buildVo(rows));
+        }
+        return result;
+    }
+
+    /**
+     * 查询本次就诊/问诊的处方（在线问诊处方 + 当前就诊处方，按 prescription_no 去重）。
+     *
+     * <p>供检查评估面板展示与重复开方提示使用：如果医生先在接诊管理开方，再进入在线问诊，
+     * 面板也能看到同一张处方，不会再次给出可开具入口。</p>
+     */
+    @Override
+    public List<PrescriptionVO> listEncounterPrescriptions(Long consultId, Long userId, Role role) {
+        OnlineConsultRecord consult = onlineConsultRecordMapper.selectById(consultId);
+        if (consult == null) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        if (role == Role.PATIENT && !consult.getPatientId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (role == Role.DOCTOR && !consult.getDoctorId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (role != Role.PATIENT && role != Role.DOCTOR && role != Role.ADMIN) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        Visit currentVisit = currentVisitFor(consult.getPatientId(), consult.getDoctorId());
+        LambdaQueryWrapper<Prescription> wrapper = new LambdaQueryWrapper<>();
+        if (currentVisit != null) {
+            wrapper.and(w -> w.eq(Prescription::getConsultId, consultId)
+                    .or().eq(Prescription::getVisitId, currentVisit.getId()));
+        } else {
+            wrapper.eq(Prescription::getConsultId, consultId);
+        }
+        wrapper.orderByDesc(Prescription::getCreatedAt);
+        List<Prescription> list = prescriptionMapper.selectList(wrapper);
+        Set<String> noSet = new LinkedHashSet<>();
+        for (Prescription p : list) {
+            noSet.add(p.getPrescriptionNo());
+        }
+        List<PrescriptionVO> result = new ArrayList<>();
+        for (String no : noSet) {
+            List<Prescription> rows = new ArrayList<>();
+            for (Prescription p : list) {
+                if (no.equals(p.getPrescriptionNo())) {
+                    rows.add(p);
+                }
+            }
+            result.add(buildVo(rows));
+        }
+        return result;
     }
 
     /**

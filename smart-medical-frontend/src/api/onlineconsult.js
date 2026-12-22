@@ -147,7 +147,7 @@ export function fetchLatestDraft(id) {
  * 非流式版本保留给后端 /analyze 端点，页面统一使用流式 streamAnalyzeConsult。
  *
  * @param {number|string} id 问诊 ID
- * @returns {Promise<object>} {sufficiency, missingItems, draftReply, diagnosis, advice, prescription[], patientInfo, preConsultSummary, medicalHistory, analyzedAt}
+ * @returns {Promise<object>} {sufficiency, missingItems, diagnosis, advice, prescription[], patientInfo, preConsultSummary, medicalHistory, analyzedAt}（不再返回 draftReply）
  */
 export function analyzeConsult(id) {
   // LLM 分析耗时长（通常 10~60s），单独放宽超时，避免默认 15s 超时导致自动分析静默失败
@@ -156,14 +156,14 @@ export function analyzeConsult(id) {
 
 /**
  * 医生端 AI 辅助问诊分析（流式，SSE）。
- * 事件序列：profile（患者档案区秒出）→ section*（顶层字段完成，分节渲染）→
- * token*（draftReply 增量文本，打字机效果）→ done（完整结果）→ error。
+ * 事件序列：profile（患者档案区秒出）→ section*（顶层字段完成，分节渲染）→ done（完整结果）→ error。
+ * 回复草稿统一由检查需求评估模块生成，本分析不再输出 draftReply；token 事件仅兼容保留。
  * 实现方式与 aiagent.js 一致：fetch + ReadableStream 逐帧解析（后端响应可能被代理缓冲，故用 fetch 而非 EventSource）。
  * @param {number|string} id 问诊 ID
  * @param {object} handlers 事件回调
  * @param {Function} [handlers.onProfile] 档案区数据 {patientInfo, preConsultSummary, medicalHistory}
  * @param {Function} [handlers.onSection] 字段完成（key, value）
- * @param {Function} [handlers.onToken] 文本增量（delta）
+ * @param {Function} [handlers.onToken] 兼容保留的文本增量回调（正常不再触发）
  * @param {Function} [handlers.onDone] 完整结果（含 analyzedAt / inHospital）
  * @param {Function} [handlers.onError] 错误（Error）
  * @returns {Promise<void>}
