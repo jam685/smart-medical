@@ -18,4 +18,14 @@ public interface AppointmentMapper extends BaseMapper<Appointment> {
     @Update("UPDATE sm_appointment SET status = 'CANCELLED', cancel_reason = #{reason}, updated_at = NOW() "
             + "WHERE id = #{id} AND status IN ('PENDING', 'CONFIRMED')")
     int cancelIfActive(@Param("id") Long id, @Param("reason") String reason);
+
+    /** 待支付 → 已支付（待就诊）：仅当仍处于 PENDING_PAYMENT 时成功 */
+    @Update("UPDATE sm_appointment SET status = 'PENDING', updated_at = NOW() "
+            + "WHERE id = #{id} AND status = 'PENDING_PAYMENT'")
+    int markPaidIfPendingPayment(@Param("id") Long id);
+
+    /** 待支付 → 已取消（用户取消或支付超时）：仅当仍处于 PENDING_PAYMENT 时成功 */
+    @Update("UPDATE sm_appointment SET status = 'CANCELLED', cancel_reason = #{reason}, updated_at = NOW() "
+            + "WHERE id = #{id} AND status = 'PENDING_PAYMENT'")
+    int cancelIfPendingPayment(@Param("id") Long id, @Param("reason") String reason);
 }

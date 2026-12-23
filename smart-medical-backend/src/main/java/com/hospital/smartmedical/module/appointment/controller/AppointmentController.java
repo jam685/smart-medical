@@ -97,6 +97,20 @@ public class AppointmentController {
     }
 
     /**
+     * 模拟支付待支付挂号单（一期：点击确认支付即成功，无真实扣款）
+     *
+     * @param id      挂号单 ID
+     * @param request HTTP 请求（注入当前患者）
+     * @return 支付后的挂号 VO
+     */
+    @PostMapping("/{id}/pay")
+    public Result<AppointmentVO> pay(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("currentUserId");
+        Role role = (Role) request.getAttribute("currentUserRole");
+        return Result.ok(appointmentService.payAppointment(id, userId, role));
+    }
+
+    /**
      * 患者自助改约（同医生换时段，原子换号）
      *
      * @param id      原挂号单 ID

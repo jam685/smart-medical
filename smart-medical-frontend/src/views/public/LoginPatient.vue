@@ -235,27 +235,6 @@
           </el-form>
         </el-dialog>
 
-        <div class="demo-account">
-          <div class="demo-title">
-            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" stroke="currentColor" stroke-width="2"/><path d="M8 4v4l2.5 1.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-            演示账号（点击自动填充）
-          </div>
-          <div class="demo-cards">
-            <div class="demo-card" @click="fillDemo('wangwu', '123456')">
-              <strong>王五</strong>
-              <small>wangwu / 123456</small>
-            </div>
-            <div class="demo-card" @click="fillDemo('zhangsan', '123456')">
-              <strong>张三</strong>
-              <small>zhangsan / 123456</small>
-            </div>
-            <div class="demo-card" @click="fillDemo('lisi', '123456')">
-              <strong>李四</strong>
-              <small>lisi / 123456</small>
-            </div>
-          </div>
-        </div>
-
         <div class="back-home" @click="$router.push('/')">
           <svg viewBox="0 0 16 16"><path d="M10 12l-4-4 4-4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           返回角色选择
@@ -287,7 +266,6 @@ const rules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
 
-const fillDemo = (u, p) => { form.value.username = u; form.value.password = p }
 
 /**
  * 患者登录：调用后端 /patients/login 真实校验，
@@ -575,22 +553,6 @@ const handleRegister = async () => {
 .register-entry { margin-top: 16px; text-align: center; font-size: 13.5px; color: #94a3b8; }
 .register-link { color: #1E7AE6; font-weight: 600; cursor: pointer; margin-left: 2px; }
 .register-link:hover { text-decoration: underline; }
-
-.demo-account {
-  margin-top: 24px; padding: 16px; border-radius: 12px; background: #f8fafc;
-  border: 1px dashed #cbd5e1;
-}
-.demo-title { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #64748b; margin-bottom: 12px; }
-.demo-title svg { width: 14px; height: 14px; }
-.demo-cards { display: flex; gap: 8px; }
-.demo-card {
-  flex: 1; padding: 10px; border-radius: 8px; background: white; cursor: pointer;
-  border: 1px solid #e2e8f0; transition: all 0.2s;
-  display: flex; flex-direction: column; gap: 2px;
-}
-.demo-card:hover { border-color: #1E7AE6; background: #f0f7ff; }
-.demo-card strong { font-size: 13px; color: #1a1a2e; }
-.demo-card small { font-size: 11px; color: #94a3b8; }
 
 .back-home {
   margin-top: 24px; display: flex; align-items: center; justify-content: center; gap: 6px;

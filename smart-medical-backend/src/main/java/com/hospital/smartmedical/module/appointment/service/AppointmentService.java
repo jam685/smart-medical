@@ -70,6 +70,16 @@ public interface AppointmentService {
     Appointment createAppointmentBySlot(Long userId, Role role, Long slotId);
 
     /**
+     * 停诊改约等场景：直接创建已支付（待就诊）挂号单并生成就诊记录，支付随原单转入、不重复收费。
+     * 仅用于系统内部改约（原单已被取消/释放），不面向患者直接调用。
+     *
+     * @param userId 患者 ID
+     * @param slotId 目标号源 ID
+     * @return 新挂号单（PENDING，含就诊记录与 TRANSFER 支付单）
+     */
+    Appointment createRescheduledAppointmentBySlot(Long userId, Long slotId);
+
+    /**
      * 分页查询挂号列表（患者仅看本人、医生仅看本人接诊、管理员看全部）
      *
      * @param userId 当前登录用户 ID
@@ -92,6 +102,19 @@ public interface AppointmentService {
     AppointmentVO getAppointmentDetail(Long id, Long userId, Role role);
 
     /**
+     * 模拟支付待支付挂号单（一期模拟支付：点击确认支付即成功）。
+     *
+     * <p>仅本人、挂号单处于 PENDING_PAYMENT、支付单 UNPAID 且未超时时可支付；
+     * 支付成功后挂号单变为 PENDING（待就诊），并创建 WAITING 就诊记录。重复支付幂等返回当前挂号单。</p>
+     *
+     * @param id     挂号单 ID
+     * @param userId 当前登录患者 ID
+     * @param role   当前角色（仅 PATIENT）
+     * @return 支付后的挂号 VO（含 paymentStatus=PAID）
+     */
+    AppointmentVO payAppointment(Long id, Long userId, Role role);
+
+    /**
      * 患者自助改约：同医生换时段，原子完成"退旧号 → 扣新号 → 建新单"。
      *
      * <p>不允许换医生（涉及费用差异，走取消重挂）；已叫号/已开始的单不能改约。
@@ -106,7 +129,8 @@ public interface AppointmentService {
     Appointment rescheduleAppointment(Long id, Long userId, Role role, Long toSlotId);
 
     /**
-     * 取消挂号（业务规则：仅患者本人、且单据未取消可操作，状态置为 CANCELLED）
+     * 取消挂号（业务规则：仅患者本人、且单据未取消可操作，状态置为 CANCELLED）。
+     * 待支付挂号取消时同时关闭支付单并释放号源；已支付的挂号暂不支持在线取消/退款。
      *
      * @param id     挂号单 ID
      * @param userId 当前登录用户 ID

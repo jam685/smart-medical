@@ -9,6 +9,7 @@ import com.hospital.smartmedical.module.ai.agent.state.ChatMessage;
 import com.hospital.smartmedical.module.ai.agent.state.MedicalGraphState;
 import com.hospital.smartmedical.module.appointment.entity.Appointment;
 import com.hospital.smartmedical.module.appointment.service.AppointmentService;
+import com.hospital.smartmedical.module.appointment.vo.AppointmentVO;
 import com.hospital.smartmedical.module.doctor.entity.Doctor;
 import com.hospital.smartmedical.module.doctor.mapper.DoctorMapper;
 import com.hospital.smartmedical.module.doctor.service.DoctorService;
@@ -264,6 +265,11 @@ public class BusinessToolExecutor {
      */
     private Map<String, Object> doAppoint(MedicalGraphState g) {
         String text = g.getLastUserText();
+        // 用户明确要挂号，但没有说自己要挂什么科：只引导智能预问诊/询问科室，禁止自动选科室挂号
+        if (containsAny(text, IntentKeywords.APPOINT_UNKNOWN_DEPT)) {
+            return appointReply("还不确定挂什么科的话，建议先到「智能预问诊」描述症状，系统会给出推荐科室；"
+                    + "也可以直接告诉我您想挂的科室（如：呼吸科），我再帮您挂号。");
+        }
         // 0) 上一轮给出了"最近可约"建议：本轮确认则按候选号源下单，拒绝则取消，说别的则放弃建议继续解析
         Map<String, Object> confirmation = handlePendingConfirmation(g, text);
         if (confirmation != null) {
@@ -276,6 +282,10 @@ public class BusinessToolExecutor {
             dept = matchDept(text);
         }
         String doctorName = matchDoctorName(text);
+        // 兼容"挂张医生明天上午9点的号"这类中间插入时间的说法：正则未命中时使用意图抽取的医生姓名
+        if (doctorName == null || doctorName.isBlank()) {
+            doctorName = g.getIntentDoctorName();
+        }
         // 关键词句式会把科室名误当医生名（"挂精神科的号" → "精神科"），科室已识别时丢弃该错误实体
         if (dept != null && dept.equals(doctorName)) {
             doctorName = null;
@@ -545,10 +555,14 @@ public class BusinessToolExecutor {
         }
         g.setPendingSlotId(null);
         String slotText = TIME_FMT.format(slotStart) + "-" + slot.getEndTime().format(HM_FMT);
-        String head = confirmed ? "好的，已按您确认的时间为您挂好" : "已为您成功挂好";
+        int fee = AppointmentVO.feeOfTitle(doctor.getTitle());
+        String head = confirmed ? "好的，已按您确认的时间为您锁定" : "已为您锁定";
         String reply = head + "【" + doctor.getDepartment() + " " + doctor.getRealName()
-                + "】医生的号，就诊时间 " + slotText
-                + "，就诊序号 " + app.getQueueNo() + " 号，请提前 15 分钟到院签到。"
+                + "】医生的号源，就诊时间 " + slotText
+                + "，就诊序号 " + app.getQueueNo() + " 号，挂号费 ¥" + fee + "。"
+                + "请在 15 分钟内点击「去支付」完成挂号费支付，支付成功后才算挂号成功；"
+                + "支付成功后可在「我的挂号」查看挂号单，并到「在线问诊」发起问诊；"
+                + "候诊期间可在「就诊进度」查看叫号，医生面诊完成并开方后在「我的报告」→「处方报告」查看。"
                 + "（挂号单号 " + app.getId() + "，可在「我的挂号」中查看与取消）";
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("action", "APPOINT");
@@ -631,6 +645,10 @@ public class BusinessToolExecutor {
         card.put("appointmentTime", app.getAppointmentTime() == null ? null : TIME_FMT.format(app.getAppointmentTime()));
         card.put("queueNo", app.getQueueNo());
         card.put("slotId", app.getScheduleId());
+        // 在线支付（一期模拟支付）：卡片展示待支付/费用，支付成功后才算挂号成功
+        card.put("payStatus", "UNPAID");
+        card.put("fee", AppointmentVO.feeOfTitle(doctor.getTitle()));
+        card.put("status", "PENDING_PAYMENT");
         return card;
     }
 

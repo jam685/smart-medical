@@ -5,8 +5,9 @@
  *       待就诊单可调用取消接口（取消成功后重新拉取列表，实现热更新）。
  * 数据来源：GET  /appointments（sm_appointment 联 sm_doctor 组装的 VO）
  *           PUT  /appointments/{id}/cancel
- * 状态口径：PENDING 待确认、CONFIRMED 已确认  —— 页面归为「待就诊」
- *           FINISHED 已完成、CANCELLED 已取消
+ * 状态口径：PENDING_PAYMENT 待支付（15 分钟内支付，超时释放号源）
+ *           PENDING/CONFIRMED 待就诊、FINISHED 已完成、CANCELLED 已取消
+ *           已支付挂号一期不支持在线取消/退款（取消按钮仅对待支付/历史未支付单展示）
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
@@ -26,6 +27,7 @@ const router = useRouter()
  */
 const tabs = [
   { key: 'all', label: '全部' },
+  { key: 'unpaid', label: '待支付' },
   { key: 'pending', label: '待就诊' },
   { key: 'finished', label: '已完成' },
   { key: 'canceled', label: '已取消' },
@@ -79,6 +81,8 @@ function normalize(raw) {
     period: hour < 12 ? '上午' : '下午',
     timeRange: startHHmm ? `${startHHmm} - ${end}` : '',
     fee: raw.fee,
+    paymentStatus: raw.paymentStatus || null,
+    payExpireAt: raw.payExpireAt || null,
     status: mapStatus(raw.status),
   }
 }
@@ -89,6 +93,7 @@ function normalize(raw) {
  * @returns {string} pending/finished/canceled（未知状态兜底为 pending）
  */
 function mapStatus(backendStatus) {
+  if (backendStatus === 'PENDING_PAYMENT') return 'unpaid'
   if (backendStatus === 'FINISHED') return 'finished'
   if (backendStatus === 'CANCELLED') return 'canceled'
   return 'pending' // PENDING、CONFIRMED 均视为待就诊
@@ -127,6 +132,7 @@ async function loadAppointments() {
  * 各状态展示配置：label 文案 + 标签样式类
  */
 const statusMap = {
+  unpaid: { label: '待支付', cls: 'st-unpaid' },
   pending: { label: '待就诊', cls: 'st-pending' },
   finished: { label: '已完成', cls: 'st-finished' },
   canceled: { label: '已取消', cls: 'st-canceled' },
@@ -170,6 +176,9 @@ function goCreate() { router.push('/patient/appointments/create') }
  * @param {object} a 挂号单视图对象
  */
 function goDetail(a) { router.push(`/patient/appointments/${a.id}`) }
+
+/** 待支付挂号去收银台 */
+function goPay(a) { router.push(`/patient/appointments/${a.id}/pay`) }
 
 /**
  * 取消挂号：二次确认 → 调后端取消接口 → 成功后重新拉取列表（热更新持久化）
@@ -266,10 +275,16 @@ onMounted(loadAppointments)
         <!-- 右：操作按钮（点击不冒泡触发整卡跳转） -->
         <div class="appt-actions" @click.stop>
           <el-button text class="detail-link" @click="goDetail(a)">详情 ›</el-button>
+          <el-button v-if="a.status === 'unpaid'" type="primary" size="small" @click="goPay(a)">
+            去支付
+          </el-button>
+          <el-button v-if="a.status === 'unpaid'" plain type="danger" size="small" @click="cancelOrder(a)">
+            取消挂号
+          </el-button>
           <el-button v-if="a.status === 'pending'" plain type="primary" size="small" @click="openReschedule(a)">
             改约
           </el-button>
-          <el-button v-if="a.status === 'pending'" plain type="danger" size="small" @click="cancelOrder(a)">
+          <el-button v-if="a.status === 'pending' && a.paymentStatus !== 'PAID'" plain type="danger" size="small" @click="cancelOrder(a)">
             取消挂号
           </el-button>
           <el-button v-else-if="a.status === 'finished'" plain type="primary" size="small" @click="router.push('/patient/reports')">
@@ -340,6 +355,7 @@ onMounted(loadAppointments)
   align-items: center; justify-content: center; gap: 1px;
   background: linear-gradient(160deg, #EAF3FF, #DCEBFF); color: #1E7AE6;
 }
+.date-badge.is-unpaid { background: linear-gradient(160deg, #FFF7E6, #FDE8C8); color: #D97706; }
 .date-badge.is-finished { background: #EEF6F1; color: #10B981; }
 .date-badge.is-canceled { background: #F4F6F9; color: #A7B1BF; }
 .db-month { font-size: 12px; }
@@ -352,6 +368,7 @@ onMounted(loadAppointments)
 .dept-name { font-size: 16.5px; font-weight: 700; color: #1A2B45; }
 .clinic-tag { font-size: 11.5px; color: #7A5AF8; background: #F1EDFF; padding: 2px 9px; border-radius: 100px; }
 .status-tag { margin-left: auto; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 100px; }
+.st-unpaid { color: #D97706; background: #FFF1D6; }
 .st-pending { color: #1E7AE6; background: #E3F2FF; }
 .st-finished { color: #0E9F6E; background: #E2F7EF; }
 .st-canceled { color: #8492A6; background: #EEF1F5; }

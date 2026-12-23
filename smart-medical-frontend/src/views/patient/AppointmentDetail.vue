@@ -19,7 +19,7 @@
       <div :class="['status-banner', `is-${statusKey}`]">
         <div class="sb-left">
           <span class="sb-icon">
-            <svg v-if="appt.status === 'PENDING' || appt.status === 'CONFIRMED'" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 8v4l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <svg v-if="appt.status === 'PENDING_PAYMENT' || appt.status === 'PENDING' || appt.status === 'CONFIRMED'" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 8v4l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             <svg v-else-if="appt.status === 'FINISHED'" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M8 12l3 3 5-6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <svg v-else viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M15 9l-6 6M9 9l6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </span>
@@ -34,9 +34,15 @@
         </div>
       </div>
 
-      <!-- 停诊退号提示 -->
+      <!-- 停诊退号 / 支付超时提示 -->
       <div v-if="appt.status === 'CANCELLED' && appt.cancelReason === 'SUSPEND'" class="suspend-notice">
         该号因医生临时停诊已由系统自动退号，请重新选号或联系客服改约。
+      </div>
+      <div v-if="appt.status === 'CANCELLED' && appt.cancelReason === 'PAY_TIMEOUT'" class="suspend-notice">
+        未在 15 分钟内完成挂号费支付，号源已自动释放。如需就诊请重新挂号。
+      </div>
+      <div v-if="appt.status === 'PENDING_PAYMENT'" class="pay-notice">
+        挂号费尚未支付，请在 15 分钟内完成支付；支付成功后才算挂号成功。超时未支付号源会自动释放。
       </div>
 
       <!-- 订单信息卡 -->
@@ -67,6 +73,14 @@
             <span class="i-label">就诊地点</span>
             <span class="i-value">小林智疗互联网医院 · 门诊 {{ appt.department }}候诊区</span>
           </li>
+          <li v-if="appt.status === 'PENDING_PAYMENT'">
+            <span class="i-label">支付截止</span>
+            <span class="i-value">{{ formatTime(appt.payExpireAt) }}</span>
+          </li>
+          <li v-if="appt.paymentStatus === 'PAID'">
+            <span class="i-label">支付状态</span>
+            <span class="i-value paid-text">已支付</span>
+          </li>
           <li v-if="appt.rescheduledFrom">
             <span class="i-label">改约来源</span>
             <span class="i-value">由原挂号单改约而来（原单号 {{ appt.rescheduledFrom }}）</span>
@@ -86,18 +100,29 @@
         </div>
         <ol class="tips-list">
           <li>请提前 15 分钟到院，在自助机或分诊台完成签到候诊；</li>
-          <li>如需取消，请在就诊日前一天 24:00 前操作；</li>
+          <li>待支付挂号可在线取消；已支付挂号暂不支持在线取消/退款，如需帮助请联系医院；</li>
           <li>就诊当日请携带本人身份证 / 医保卡。</li>
         </ol>
       </div>
 
       <!-- 底部操作区（按状态显示不同按钮） -->
-      <div class="action-bar" v-if="appt.status === 'PENDING' || appt.status === 'CONFIRMED'">
-        <el-button type="primary" plain size="large" @click="rescheduleVisible = true">
-          改约时间
+      <div class="action-bar" v-if="appt.status === 'PENDING_PAYMENT'">
+        <el-button type="primary" size="large" @click="$router.push(`/patient/appointments/${appt.id}/pay`)">
+          去支付 ¥{{ appt.fee }}
         </el-button>
         <el-button type="danger" size="large" :loading="cancelling" @click="handleCancel">
           取消挂号
+        </el-button>
+      </div>
+      <div class="action-bar" v-else-if="appt.status === 'PENDING' || appt.status === 'CONFIRMED'">
+        <el-button type="primary" plain size="large" @click="rescheduleVisible = true">
+          改约时间
+        </el-button>
+        <el-button v-if="appt.paymentStatus !== 'PAID'" type="danger" size="large" :loading="cancelling" @click="handleCancel">
+          取消挂号
+        </el-button>
+        <el-button v-else plain type="primary" size="large" @click="$router.push('/patient/online-consults')">
+          去在线问诊
         </el-button>
       </div>
       <div class="action-bar" v-else-if="appt.status === 'FINISHED'">
@@ -154,8 +179,9 @@ const appt = ref(null)
 
 /** 状态映射表：后端枚举 → 前端文案与样式 */
 const STATUS_MAP = {
-  PENDING:   { label: '待确认', desc: '医院将在就诊前确认您的挂号', cls: 'pending' },
-  CONFIRMED: { label: '待就诊', desc: '请按时到院就诊', cls: 'confirmed' },
+  PENDING_PAYMENT: { label: '待支付', desc: '请在 15 分钟内完成挂号费支付，超时号源将自动释放', cls: 'unpaid' },
+  PENDING:   { label: '待就诊', desc: '挂号已确认，请按时到院就诊', cls: 'pending' },
+  CONFIRMED: { label: '待就诊', desc: '挂号已确认，请按时到院就诊', cls: 'confirmed' },
   FINISHED:  { label: '已完成', desc: '本次就诊已结束', cls: 'finished' },
   CANCELLED: { label: '已取消', desc: '该挂号已被取消', cls: 'cancelled' },
 }
@@ -239,6 +265,7 @@ onMounted(loadDetail)
   border-radius: 16px; padding: 24px 28px; margin-bottom: 20px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.06);
 }
+.status-banner.is-unpaid { background: linear-gradient(135deg, #F59E0B, #FBBF24); color: #fff; }
 .status-banner.is-pending,
 .status-banner.is-confirmed { background: linear-gradient(135deg, #1E7AE6, #4A9EF5); color: #fff; }
 .status-banner.is-finished { background: linear-gradient(135deg, #10B981, #34D399); color: #fff; }
@@ -270,6 +297,8 @@ onMounted(loadDetail)
 .i-value { font-size: 14px; color: #1A2332; text-align: right; font-weight: 500; }
 .i-value.mono { font-family: 'SF Mono', 'Consolas', monospace; letter-spacing: 0.5px; }
 .queue-no { color: #1E7AE6; }
+.pay-notice { background: #FFF7E6; border: 1px solid #FDE8C8; color: #B7791F; border-radius: 10px; padding: 12px 16px; font-size: 13.5px; margin-bottom: 16px; line-height: 1.6; }
+.paid-text { color: #0E9F6E; font-weight: 700; }
 .suspend-notice { margin: 0 0 16px; padding: 10px 14px; border-radius: 8px; background: #FFF7ED; color: #B45309; font-size: 13px; border: 1px solid #FED7AA; }
 .title-tag {
   display: inline-block; padding: 1px 8px; border-radius: 4px;

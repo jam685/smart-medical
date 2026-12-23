@@ -27,24 +27,6 @@
           </el-button>
         </el-form>
 
-        <div class="demo-account">
-          <div class="demo-title">🎯 演示账号（点击自动填充）</div>
-          <div class="demo-cards">
-            <div class="demo-card" @click="fillDemo('D015', '123456')">
-              <strong>韩医生 · 急诊科</strong>
-              <small>D015 / 123456 · 在线</small>
-            </div>
-            <div class="demo-card" @click="fillDemo('D001', '123456')">
-              <strong>李医生 · 内分泌</strong>
-              <small>D001 / 123456 · 在线</small>
-            </div>
-            <div class="demo-card" @click="fillDemo('张医生', '123456')">
-              <strong>张医生 · 呼吸科</strong>
-              <small>姓名登录 / 123456 · 在线</small>
-            </div>
-          </div>
-        </div>
-
         <div class="back-home" @click="$router.push('/')">← 返回角色选择</div>
       </div>
     </div>
@@ -122,7 +104,6 @@ const rules = {
   account: [{ required: true, message: '请输入工号或姓名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
-const fillDemo = (a, p) => { form.value.account = a; form.value.password = p }
 
 /**
  * 医生登录：调用后端 /doctors/login 真实校验，
@@ -159,14 +140,6 @@ const handleLogin = async () => {
 .login-btn { width: 100%; height: 48px; border-radius: 12px; font-size: 16px; font-weight: 600; background: linear-gradient(135deg, #10B981, #34D399); border: none; }
 .login-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(16, 185, 129, 0.4); }
 .login-form :deep(.el-input__wrapper) { border-radius: 10px; }
-
-.demo-account { margin-top: 24px; padding: 16px; border-radius: 12px; background: #f0fdf4; border: 1px dashed #86efac; }
-.demo-title { font-size: 12px; color: #166534; margin-bottom: 12px; }
-.demo-cards { display: flex; gap: 8px; }
-.demo-card { flex: 1; padding: 10px; border-radius: 8px; background: white; border: 1px solid #dcfce7; cursor: pointer; transition: all 0.2s; display: flex; flex-direction: column; gap: 2px; }
-.demo-card:hover { border-color: #10B981; background: #f0fdf4; }
-.demo-card strong { font-size: 12px; color: #1a1a2e; }
-.demo-card small { font-size: 11px; color: #64748b; }
 
 .back-home { margin-top: 24px; text-align: center; font-size: 13px; color: #94a3b8; cursor: pointer; }
 .back-home:hover { color: #10B981; }

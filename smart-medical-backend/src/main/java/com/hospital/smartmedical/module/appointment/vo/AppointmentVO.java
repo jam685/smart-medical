@@ -63,6 +63,12 @@ public class AppointmentVO {
     /** 挂号费（元，后端按职称档位计算：主任医师50/副主任医师35/主治医师及其他20） */
     private Integer fee;
 
+    /** 支付状态：UNPAID 待支付 / PAID 已支付；历史无支付单的挂号单为 null */
+    private String paymentStatus;
+
+    /** 支付截止时间（yyyy-MM-dd HH:mm:ss；仅待支付时有值） */
+    private String payExpireAt;
+
     /** 单号日期格式化模板 */
     private static final DateTimeFormatter ORDER_NO_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
 

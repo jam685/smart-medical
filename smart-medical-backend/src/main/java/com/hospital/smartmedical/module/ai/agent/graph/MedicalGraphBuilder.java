@@ -210,6 +210,14 @@ public class MedicalGraphBuilder {
                                     intent, g.getSessionId());
                             return "UNKNOWN";
                         }
+                        // 挂号意图保护：用户只是在问流程/使用说明、并没有明确说"帮我挂/我要挂"，
+                        // 即使模型误判为 APPOINT 也强制转 FAQ，绝不创建挂号单。
+                        if ("APPOINT".equals(intent) && isFlowOrUsageWithoutAction(text)) {
+                            log.info("挂号意图保护：流程/使用说明类问题不挂号，APPOINT → FAQ（sessionId={}，text={}）",
+                                    g.getSessionId(), text);
+                            g.setRouteIntent("FAQ");
+                            return "FAQ";
+                        }
                         // 模型判 UNKNOWN，但用户其实在说"帮我挂/我要挂" → 定向提升为 APPOINT
                         if ("UNKNOWN".equals(intent) && containsAny(text, IntentKeywords.APPOINT_ACTION)) {
                             log.info("LLM 判 UNKNOWN 但命中挂号动作短语，兜底提升为 APPOINT（sessionId={}）", g.getSessionId());
@@ -240,7 +248,33 @@ public class MedicalGraphBuilder {
                 log.warn("路由 LLM 意图识别失败，回退关键词兜底：{}", e.getMessage());
             }
         }
-        return keywordIntent(g);
+        String kwIntent = keywordIntent(g);
+        // 关键词兜底后同样执行一次挂号意图保护（防止"挂号使用说明"等被"挂号"正向词误判）
+        if ("APPOINT".equals(kwIntent) && isFlowOrUsageWithoutAction(text)) {
+            log.info("挂号意图保护（关键词兜底）：流程/使用说明类问题不挂号，APPOINT → FAQ（sessionId={}，text={}）",
+                    g.getSessionId(), text);
+            g.setRouteIntent("FAQ");
+            return "FAQ";
+        }
+        return kwIntent;
+    }
+
+    /**
+     * 是否属于「问流程/使用说明，但没有明确挂号动作」的咨询。
+     *
+     * <p>明确动作由 {@link IntentKeywords#APPOINT_ACTION} 判定，例如"帮我挂/我要挂/挂个/的号"；
+     * "我要挂号但不知道挂什么科"含明确动作，保留 APPOINT，由业务层只询问科室/引导预问诊，不自动挂号。</p>
+     *
+     * @param text 用户输入
+     * @return true=只问流程/使用说明、无明确挂号动作
+     */
+    private boolean isFlowOrUsageWithoutAction(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        boolean asksFlow = containsAny(text, IntentKeywords.FLOW_USAGE)
+                || containsAny(text, IntentKeywords.APPOINT_EXCLUDED);
+        return asksFlow && !containsAny(text, IntentKeywords.APPOINT_ACTION);
     }
 
     /**

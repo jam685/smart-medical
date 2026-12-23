@@ -2,10 +2,11 @@
  * 挂号业务接口模块
  * 对应后端 AppointmentController（前缀 /appointments）：
  *   GET    /doctors          可挂号医生列表
- *   POST   /                创建挂号
+ *   POST   /                创建挂号（返回待支付挂号单，支付成功后才确认）
  *   GET    /                 挂号分页列表
  *   GET    /{id}             挂号详情
- *   PUT    /{id}/cancel      取消挂号
+ *   POST   /{id}/pay         模拟支付（一期：确认支付即成功）
+ *   PUT    /{id}/cancel      取消挂号（待支付可取消；已支付暂不支持退款）
  */
 import request from './request'
 
@@ -41,15 +42,25 @@ export function fetchAppointmentDetail(id) {
 }
 
 /**
- * 创建挂号（提交后后端会同时生成就诊进度记录）
+ * 创建挂号（返回待支付挂号单；支付成功后才生成就诊进度）
  * @param {object} payload 挂号载荷
+ * @param {number} payload.scheduleId      号源 ID
  * @param {number} payload.doctorId        医生 ID
  * @param {string} payload.department      科室名
  * @param {string} payload.appointmentTime 就诊时间，格式 'yyyy-MM-dd HH:mm:ss'
- * @returns {Promise<object>} 新建成功的挂号实体（含自增 id）
+ * @returns {Promise<object>} 新建的待支付挂号实体（含自增 id）
  */
 export function createAppointment(payload) {
   return request.post('/appointments', payload)
+}
+
+/**
+ * 模拟支付待支付挂号单（一期：点击确认支付即成功，无真实扣款）
+ * @param {number|string} id 挂号单 ID
+ * @returns {Promise<object>} 支付后的挂号 VO（status=PENDING，paymentStatus=PAID）
+ */
+export function payAppointment(id) {
+  return request.post(`/appointments/${id}/pay`)
 }
 
 /**

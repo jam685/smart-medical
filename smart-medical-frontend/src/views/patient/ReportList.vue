@@ -8,21 +8,29 @@
  *   GET /prescriptions/patient/me  本人处方列表（按处方编号分组，含药品明细）
  *   GET /reports                   体检报告分页列表（后端按当前患者过滤）
  */
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onMounted, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { fetchPatientPrescriptions } from '@/api/prescription'
 import { fetchReports } from '@/api/report'
 
 /** Vue Router 实例：跳转详情页 */
 const router = useRouter()
+/** 当前路由：支持 ?tab=prescription / ?tab=physical 定位页签 */
+const route = useRoute()
 
 /** Tab 配置 */
 const tabs = [
   { key: 'prescription', label: '处方报告' },
   { key: 'physical', label: '体检报告' },
 ]
-/** 当前选中的 Tab */
-const activeTab = ref('prescription')
+/** 当前选中的 Tab（支持从问诊/就诊/小林入口带 ?tab 定位） */
+const activeTab = ref(route.query.tab === 'physical' ? 'physical' : 'prescription')
+watch(
+  () => route.query.tab,
+  (tab) => {
+    activeTab.value = tab === 'physical' ? 'physical' : 'prescription'
+  }
+)
 
 /** 处方列表 */
 const prescriptions = ref([])

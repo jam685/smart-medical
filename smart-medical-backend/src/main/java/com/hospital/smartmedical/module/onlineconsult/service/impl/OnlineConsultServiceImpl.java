@@ -197,7 +197,8 @@ public class OnlineConsultServiceImpl implements OnlineConsultService {
         // 1) 查该患者的有效挂号记录（排除已取消），按医生去重
         LambdaQueryWrapper<Appointment> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Appointment::getPatientId, patientId);
-        wrapper.ne(Appointment::getStatus, "CANCELLED");
+        wrapper.ne(Appointment::getStatus, "CANCELLED")
+                .ne(Appointment::getStatus, "PENDING_PAYMENT");
         List<Appointment> appointments = appointmentMapper.selectList(wrapper);
         List<Long> doctorIds = appointments.stream()
                 .map(Appointment::getDoctorId)
@@ -241,10 +242,11 @@ public class OnlineConsultServiceImpl implements OnlineConsultService {
         LambdaQueryWrapper<Appointment> apptWrapper = new LambdaQueryWrapper<>();
         apptWrapper.eq(Appointment::getPatientId, patientId);
         apptWrapper.eq(Appointment::getDoctorId, doctorId);
-        apptWrapper.ne(Appointment::getStatus, "CANCELLED");
+        apptWrapper.ne(Appointment::getStatus, "CANCELLED")
+                .ne(Appointment::getStatus, "PENDING_PAYMENT");
         Long validAppointments = appointmentMapper.selectCount(apptWrapper);
         if (validAppointments == null || validAppointments == 0) {
-            throw new BizException("仅能对您挂号成功的主治医生发起问诊，请先挂号对应医生");
+            throw new BizException("仅能对您已支付挂号的主治医生发起问诊，请先完成挂号支付");
         }
 
         // 接诊门禁：医生接诊后患者才能发起问诊对话

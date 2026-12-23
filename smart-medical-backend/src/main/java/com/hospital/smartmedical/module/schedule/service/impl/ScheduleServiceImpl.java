@@ -478,8 +478,9 @@ public class ScheduleServiceImpl implements ScheduleService {
             if (a.getScheduleId() != null) {
                 slotMapper.release(a.getScheduleId());
             }
-            Appointment created = appointmentService.createAppointmentBySlot(
-                    a.getPatientId(), Role.PATIENT, target.getId());
+            // 停诊改约：原挂号已支付，支付随新单转入，不重复收费
+            Appointment created = appointmentService.createRescheduledAppointmentBySlot(
+                    a.getPatientId(), target.getId());
             remain[targetIndex]--;
             moved++;
             notifyRescheduled(a, target, created);

@@ -58,22 +58,6 @@
           </el-button>
         </el-form>
 
-        <div class="demo-account">
-          <div class="demo-title">🔑 演示账号（点击直接进入）</div>
-          <div class="demo-cards single">
-            <div class="demo-card" @click="fillDemo('A001')">
-              <div class="demo-user">
-                <svg viewBox="0 0 40 40"><circle cx="20" cy="15" r="8" fill="#7A5AF8" opacity="0.2"/><path d="M6 36 Q6 24 20 24 Q34 24 34 36" fill="#7A5AF8" opacity="0.3"/></svg>
-                <div>
-                  <strong>系统管理员</strong>
-                  <small>工号 A001 · 最高权限</small>
-                </div>
-              </div>
-              <svg viewBox="0 0 16 16" class="enter-arrow"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-            </div>
-          </div>
-        </div>
-
         <div class="security-notice">
           <svg viewBox="0 0 16 16"><path d="M8 2l6 3v4c0 4-3 6-6 7-3-1-6-3-6-7V5z" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8 7v3l2 1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>所有管理员操作均会被审计记录</span>
@@ -104,7 +88,6 @@ const form = ref({ employeeNo: '' })
 const rules = {
   employeeNo: [{ required: true, message: '请输入工号/手机号/身份证号', trigger: 'blur' }]
 }
-const fillDemo = (a) => { form.value.employeeNo = a }
 
 /**
  * 管理员登录：调用真实后端 POST /admin/login 接口拿 JWT
@@ -193,19 +176,6 @@ const handleLogin = async () => {
 }
 .login-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(122, 90, 248, 0.4); }
 .login-form :deep(.el-input__wrapper) { border-radius: 10px; }
-
-.demo-account { margin-top: 24px; padding: 16px; border-radius: 12px; background: #faf5ff; border: 1px dashed #c4b5fd; }
-.demo-title { font-size: 12px; color: #6d28d9; margin-bottom: 12px; }
-.demo-cards.single .demo-card {
-  padding: 14px 18px; display: flex; align-items: center; justify-content: space-between;
-  background: white; border-radius: 10px; border: 1px solid #e9d5ff; cursor: pointer; transition: all 0.2s;
-}
-.demo-cards.single .demo-card:hover { border-color: #7A5AF8; background: #faf5ff; }
-.demo-user { display: flex; align-items: center; gap: 12px; }
-.demo-user svg { width: 40px; height: 40px; }
-.demo-user strong { font-size: 14px; color: #1a1a2e; display: block; }
-.demo-user small { font-size: 12px; color: #64748b; }
-.enter-arrow { width: 18px; height: 18px; color: #7A5AF8; }
 
 .security-notice {
   margin-top: 20px; display: flex; align-items: center; justify-content: center; gap: 6px;

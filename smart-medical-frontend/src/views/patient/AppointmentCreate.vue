@@ -355,7 +355,8 @@ const chosenDate = computed(() =>
 const submitting = ref(false)
 
 /**
- * 提交挂号：调用真实 POST /appointments，成功后跳回列表（列表页重新拉取即可见新单）
+ * 提交挂号：调用 POST /appointments 创建待支付挂号单，随后跳转收银台完成模拟支付；
+ * 支付成功后才算挂号成功并生成就诊记录（15 分钟内未支付会自动释放号源）。
  */
 async function submitOrder() {
   submitting.value = true
@@ -368,9 +369,13 @@ async function submitOrder() {
       department: selectedDept.value.name,
       appointmentTime: `${chosenDate.value.date} ${selectedSlot.value.startTime}:00`,
     }
-    await createAppointment(payload)
-    ElMessage.success('挂号成功！请按时前往医院就诊')
-    router.push('/patient/appointments')
+    const appt = await createAppointment(payload)
+    ElMessage.success('挂号已提交，请在 15 分钟内完成挂号费支付')
+    if (appt && appt.id) {
+      router.push(`/patient/appointments/${appt.id}/pay`)
+    } else {
+      router.push('/patient/appointments')
+    }
   } catch (e) {
     // 失败提示由请求拦截器统一处理（如时间已过、医生不存在）
   } finally {
@@ -575,16 +580,16 @@ onMounted(async () => {
           </li>
           <li>
             <span class="c-label"><el-icon><Wallet /></el-icon>挂号费用</span>
-            <span class="c-value fee">¥{{ selectedDoctor?.fee }}.00（现场支付）</span>
+            <span class="c-value fee">¥{{ selectedDoctor?.fee }}.00（在线支付）</span>
           </li>
         </ul>
         <!-- 温馨提示 -->
         <div class="tips-box">
           <p>就诊提示：</p>
           <ol>
-            <li>请提前 15 分钟到院，在自助机或分诊台完成签到候诊；</li>
-            <li>如需取消，请在就诊日前一天 24:00 前于「我的挂号」中操作；</li>
-            <li>就诊当日请携带本人身份证/医保卡。</li>
+            <li>提交后请在 15 分钟内完成在线支付；超时未支付号源会自动释放，需重新挂号；</li>
+            <li>支付成功后可在「我的挂号」查看待就诊挂号单，并到「在线问诊」发起问诊；</li>
+            <li>请提前 15 分钟到院，在自助机或分诊台完成签到候诊；就诊当日请携带本人身份证/医保卡。</li>
           </ol>
         </div>
       </div>
@@ -604,7 +609,7 @@ onMounted(async () => {
         v-else type="primary" size="large" class="foot-btn primary"
         :loading="submitting" @click="submitOrder"
       >
-        确认挂号
+        确认挂号并去支付
       </el-button>
     </div>
   </div>

@@ -6,23 +6,33 @@
       <p>挂号前先和 AI 聊聊症状，它会帮你梳理病情并引导挂号（仅做采集与引导，不诊断、不开方）</p>
     </div>
 
-    <div class="consult-grid">
-      <!-- 左：历史会话列表 -->
-      <div class="card session-card" v-loading="sessionsLoading">
+    <div class="consult-grid" :class="{ 'history-collapsed': historyCollapsed }">
+      <!-- 左：历史会话列表（可收起为最小化卡片，列表较长时内部滚动） -->
+      <div class="card session-card" :class="{ 'is-collapsed': historyCollapsed }" v-loading="sessionsLoading">
         <div class="card-title">
-          <h3>历史会话</h3>
-          <el-button size="small" type="primary" plain @click="startNewSession">＋ 新会话</el-button>
+          <h3>
+            历史会话
+            <span v-if="sessions.length" class="session-count">{{ sessions.length }}</span>
+          </h3>
+          <div class="title-actions">
+            <el-button v-if="!historyCollapsed" size="small" type="primary" plain @click="startNewSession">＋ 新会话</el-button>
+            <el-button size="small" plain class="collapse-btn" :title="historyCollapsed ? '展开历史会话' : '收起历史会话'" @click="historyCollapsed = !historyCollapsed">
+              {{ historyCollapsed ? '展开' : '收起' }}
+            </el-button>
+          </div>
         </div>
-        <div v-if="sessions.length === 0" class="empty">暂无预问诊记录</div>
-        <div
-          v-for="s in sessions"
-          :key="s.sessionId"
-          class="session-item"
-          :class="{ active: s.sessionId === currentSessionId }"
-          @click="openSession(s.sessionId)"
-        >
-          <div class="session-text">{{ s.lastContent || '（图片消息）' }}</div>
-          <div class="session-time">{{ formatTime(s.lastTime) }}</div>
+        <div v-show="!historyCollapsed" class="session-list">
+          <div v-if="sessions.length === 0" class="empty">暂无预问诊记录</div>
+          <div
+            v-for="s in sessions"
+            :key="s.sessionId"
+            class="session-item"
+            :class="{ active: s.sessionId === currentSessionId }"
+            @click="openSession(s.sessionId)"
+          >
+            <div class="session-text" :title="s.lastContent || '（图片消息）'">{{ s.lastContent || '（图片消息）' }}</div>
+            <div class="session-time">{{ formatTime(s.lastTime) }}</div>
+          </div>
         </div>
       </div>
 
@@ -51,16 +61,20 @@
               <!-- 结构化卡片：挂号成功卡 / 就诊进度卡（实时 done 与历史回放共用） -->
               <div v-if="m.card" class="ai-card">
                 <template v-if="m.card.type === 'APPOINTMENT'">
-                  <div class="ai-card-head"><span class="ai-card-dot"></span>挂号成功</div>
+                  <div class="ai-card-head" :class="{ 'is-unpaid': m.card.payStatus === 'UNPAID', 'is-cancelled': m.card.payStatus === 'CANCELLED' }">
+                    <span class="ai-card-dot"></span>{{ m.card.payStatus === 'UNPAID' ? '挂号待支付' : (m.card.payStatus === 'CANCELLED' ? '挂号已取消' : '挂号成功') }}
+                  </div>
                   <div class="ai-card-body">
                     <div class="ai-row"><span class="ai-k">医生</span><span class="ai-v">{{ m.card.doctorName }}</span></div>
                     <div class="ai-row"><span class="ai-k">科室</span><span class="ai-v">{{ m.card.department }}</span></div>
                     <div class="ai-row"><span class="ai-k">单号</span><span class="ai-v">{{ m.card.appointmentNo }}</span></div>
                     <div class="ai-row"><span class="ai-k">时间</span><span class="ai-v">{{ m.card.appointmentTime }}</span></div>
                     <div v-if="m.card.queueNo" class="ai-row"><span class="ai-k">序号</span><span class="ai-v">第 {{ m.card.queueNo }} 号</span></div>
+                    <div class="ai-row"><span class="ai-k">挂号费</span><span class="ai-v pay-fee">¥{{ m.card.fee ?? '--' }}</span></div>
                   </div>
                   <div class="ai-card-actions">
-                    <el-button size="small" @click="go('/patient/appointments')">查看我的挂号</el-button>
+                    <el-button v-if="m.card.payStatus === 'UNPAID'" size="small" type="primary" @click="go(`/patient/appointments/${m.card.appointmentNo}/pay`)">去支付</el-button>
+                    <el-button size="small" :type="m.card.payStatus === 'UNPAID' ? 'default' : 'primary'" @click="go('/patient/appointments')">查看我的挂号</el-button>
                   </div>
                 </template>
                 <template v-else-if="m.card.type === 'PROGRESS'">
@@ -171,6 +185,7 @@ import {
   listAiChatSessions,
   streamAiChatMessage,
 } from '@/api/aiagent'
+import { fetchAppointmentDetail } from '@/api/appointment'
 
 /** 用户 store（取 userId 用于持久化 sessionId 到 localStorage） */
 const userStore = useUserStore()
@@ -233,6 +248,8 @@ const sending = ref(false)
 /** 历史会话列表 */
 const sessions = ref([])
 const sessionsLoading = ref(false)
+/** 历史会话区域是否收起为最小化显示 */
+const historyCollapsed = ref(false)
 
 /** 当前会话消息列表 */
 const messages = ref([])
@@ -249,11 +266,43 @@ async function loadSessions() {
   }
 }
 
-/** 打开指定会话：拉取历史并滚动到底部 */
+/** 挂号单状态 → AI 卡片支付状态（PENDING_PAYMENT 待支付；PENDING/CONFIRMED 已支付；CANCELLED 已取消） */
+function toCardPayStatus(apptStatus) {
+  if (apptStatus === 'PENDING_PAYMENT') return 'UNPAID'
+  if (apptStatus === 'CANCELLED') return 'CANCELLED'
+  if (apptStatus === 'PENDING' || apptStatus === 'CONFIRMED' || apptStatus === 'FINISHED') return 'PAID'
+  return 'UNPAID'
+}
+
+/**
+ * 刷新历史消息中挂号卡片的支付状态（以挂号单实时数据为准）。
+ * 解决"支付成功后再打开历史会话，卡片仍显示待支付/去支付"的问题。
+ * @param {Array} list 消息数组
+ */
+async function refreshAppointmentCards(list) {
+  if (!Array.isArray(list) || !list.length) return
+  for (const m of list) {
+    // 预问诊历史消息字段为 sender='AI'，实时消息字段为 side='ai'，两种都要兼容
+    const isAi = m.side === 'ai' || m.sender === 'AI'
+    if (!isAi || !m.card || m.card.type !== 'APPOINTMENT') continue
+    const id = m.card.appointmentNo || m.card.appointmentId
+    if (!id) continue
+    try {
+      const appt = await fetchAppointmentDetail(id)
+      if (!appt) continue
+      m.card.payStatus = toCardPayStatus(appt.status)
+      m.card.status = appt.status
+      if (appt.fee != null) m.card.fee = appt.fee
+    } catch { /* 挂号单可能已不存在，保持原文案 */ }
+  }
+}
+
+/** 打开指定会话：拉取历史、刷新挂号卡片状态并滚动到底部 */
 async function openSession(sessionId) {
   flushAllTyping()   // 切走前先把上一条未打完的内容补全，避免旧定时器滚动新会话
   currentSessionId.value = sessionId
   messages.value = await fetchAiChatHistory(sessionId)
+  await refreshAppointmentCards(messages.value)
   scrollToBottom()
 }
 
@@ -348,7 +397,13 @@ function flushAllTyping() {
   typewriters.clear()
 }
 
-onBeforeUnmount(flushAllTyping)
+function handleWindowFocus() {
+  if (messages.value.length) refreshAppointmentCards(messages.value)
+}
+onBeforeUnmount(() => {
+  flushAllTyping()
+  window.removeEventListener('focus', handleWindowFocus)
+})
 
 /**
  * 发送消息（SSE 流式）：无会话时由服务端生成新 sessionId。
@@ -442,6 +497,7 @@ function formatTime(t) {
 
 onMounted(() => {
   loadSessions()
+  window.addEventListener('focus', handleWindowFocus)
 })
 </script>
 
@@ -457,6 +513,8 @@ onMounted(() => {
   gap: 20px;
   align-items: start;
 }
+/* 历史会话收起后只保留一张最小化标题卡，把更多宽度留给对话区 */
+.consult-grid.history-collapsed { grid-template-columns: auto 1fr; }
 
 .card {
   background: #fff;
@@ -466,8 +524,17 @@ onMounted(() => {
 }
 
 .session-card { padding: 16px; max-height: 640px; display: flex; flex-direction: column; }
-.card-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.card-title h3 { font-size: 15px; font-weight: 600; color: #1a1a2e; margin: 0; }
+.session-card.is-collapsed { padding: 12px 14px; max-height: none; }
+.session-card.is-collapsed .card-title { margin-bottom: 0; }
+.card-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.card-title h3 { font-size: 15px; font-weight: 600; color: #1a1a2e; margin: 0; white-space: nowrap; }
+.session-count { display: inline-block; margin-left: 4px; font-size: 12px; font-weight: 500; color: #94a3b8; }
+.title-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.collapse-btn { padding: 4px 8px; }
+.session-list { flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
+.session-list::-webkit-scrollbar { width: 6px; }
+.session-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
+.session-list::-webkit-scrollbar-track { background: transparent; }
 
 .empty { color: #94a3b8; font-size: 13px; text-align: center; padding: 40px 0; }
 .session-item {
@@ -537,6 +604,11 @@ onMounted(() => {
   padding: 9px 12px; font-size: 13px; font-weight: 600; color: #166534;
   background: #f0fdf4; border-bottom: 1px solid #e6f4ea;
 }
+.ai-card-head.is-unpaid { color: #B7791F; background: #FFF7E6; border-bottom-color: #FDE8C8; }
+.ai-card-head.is-unpaid .ai-card-dot { background: #F59E0B; }
+.ai-card-head.is-cancelled { color: #8492A6; background: #F4F6F9; border-bottom-color: #E5EAF0; }
+.ai-card-head.is-cancelled .ai-card-dot { background: #A7B1BF; }
+.pay-fee { color: #E53935; font-weight: 700; }
 .ai-card-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
 .ai-card-body { padding: 10px 12px; }
 .ai-row { display: flex; font-size: 13px; line-height: 1.9; color: #334155; }

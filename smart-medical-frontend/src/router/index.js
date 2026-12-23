@@ -22,6 +22,7 @@ const patientRoutes = {
     { path: 'profile', name: 'PatientProfile', component: () => import('@/views/patient/Profile.vue') },
     { path: 'appointments', name: 'PatientAppointmentList', component: () => import('@/views/patient/AppointmentList.vue') },
     { path: 'appointments/create', name: 'PatientAppointmentCreate', component: () => import('@/views/patient/AppointmentCreate.vue') },
+    { path: 'appointments/:id/pay', name: 'PatientAppointmentPay', component: () => import('@/views/patient/AppointmentPay.vue') },
     { path: 'appointments/:id', name: 'PatientAppointmentDetail', component: () => import('@/views/patient/AppointmentDetail.vue') },
     { path: 'visits', name: 'PatientVisitList', component: () => import('@/views/patient/VisitList.vue') },
     { path: 'visits/:id', name: 'PatientVisitDetail', component: () => import('@/views/patient/VisitDetail.vue') },

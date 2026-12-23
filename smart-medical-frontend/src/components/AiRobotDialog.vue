@@ -1,10 +1,12 @@
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { Close, Minus } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import doctorFemale from '@/assets/doctor-female.png'
 import { streamAiChatMessage } from '@/api/aiagent'
+import { fetchAppointmentDetail } from '@/api/appointment'
 import { useUserStore } from '@/stores/user'
+import { splitEntryLinks } from '@/utils/entryLinks'
 
 // ============== 状态 ==============
 const visible = ref(false)
@@ -77,6 +79,20 @@ function go(path, query) {
   } else {
     router.push(path)
   }
+}
+
+/**
+ * 点击小林回复中的功能入口：
+ * 1. 跳转到对应患者端页面；
+ * 2. 自动最小化对话框（不关闭），避免遮挡目标页面；
+ * 3. 用户可在目标页重新展开继续提问。
+ * @param {string} route 目标路由
+ */
+function goEntry(route) {
+  if (!route) return
+  minimized.value = true
+  visible.value = true
+  router.push(route)
 }
 
 /**
@@ -189,7 +205,53 @@ function onPanelDown(e) {
 }
 
 // ============== 其他 ==============
-function toggle() { visible.value = !visible.value; minimized.value = false; scrollToBottom() }
+/** 挂号单状态 → 卡片支付状态 */
+function toCardPayStatus(apptStatus) {
+  if (apptStatus === 'PENDING_PAYMENT') return 'UNPAID'
+  if (apptStatus === 'CANCELLED') return 'CANCELLED'
+  if (apptStatus === 'PENDING' || apptStatus === 'CONFIRMED' || apptStatus === 'FINISHED') return 'PAID'
+  return 'UNPAID'
+}
+
+/**
+ * 刷新当前对话中挂号卡片的支付状态（以挂号单实时数据为准）。
+ * 支付成功/取消后重新打开对话或页面重新聚焦时，卡片不再停留在“待支付”。
+ */
+async function refreshAppointmentCards() {
+  if (!messages.length) return
+  for (const m of messages) {
+    if (m.side !== 'ai' || !m.card || m.card.type !== 'APPOINTMENT') continue
+    const id = m.card.appointmentNo || m.card.appointmentId
+    if (!id) continue
+    try {
+      const appt = await fetchAppointmentDetail(id)
+      if (!appt) continue
+      m.card.payStatus = toCardPayStatus(appt.status)
+      m.card.status = appt.status
+      if (appt.fee != null) m.card.fee = appt.fee
+    } catch { /* 挂号单不存在时保持原文案 */ }
+  }
+}
+
+function toggle() {
+  visible.value = !visible.value
+  minimized.value = false
+  if (visible.value) refreshAppointmentCards()
+  scrollToBottom()
+}
+
+/** 标题栏最小化/展开：展开时刷新挂号卡片状态 */
+function toggleMinimize() {
+  minimized.value = !minimized.value
+  if (!minimized.value) {
+    refreshAppointmentCards()
+    scrollToBottom()
+  }
+}
+
+function handleWindowFocus() {
+  if (visible.value && !minimized.value) refreshAppointmentCards()
+}
 function scrollToBottom() { nextTick(() => { if (chatBodyRef.value) chatBodyRef.value.scrollTop = chatBodyRef.value.scrollHeight }) }
 /**
  * 发送消息：调用后端数字医生小林流式接口（患者 source=assistant → cs_ 会话；
@@ -256,11 +318,15 @@ function showAvatar() { hidden.value = false }
 onMounted(() => {
   // 按当前登录角色初始化开场白与会话（患者端/医生端能力不同）
   initMessages()
+  window.addEventListener('focus', handleWindowFocus)
   pos.x = window.innerWidth - 150
   pos.y = window.innerHeight - 170
   // 对话框初始位置：数字人上方（右下角），按放大后的弹窗尺寸定位
   panelPos.x = Math.max(0, window.innerWidth - PANEL_W - 20)
   panelPos.y = Math.max(0, window.innerHeight - PANEL_H - 20)
+})
+onUnmounted(() => {
+  window.removeEventListener('focus', handleWindowFocus)
 })
 </script>
 
@@ -331,7 +397,7 @@ onMounted(() => {
           </div>
         </div>
         <div class="chat-actions" @pointerdown.stop>
-          <el-icon class="action-btn" @click="minimized = !minimized"><Minus /></el-icon>
+          <el-icon class="action-btn" @click="toggleMinimize"><Minus /></el-icon>
           <el-icon class="action-btn" @click="visible = false"><Close /></el-icon>
         </div>
       </div>
@@ -353,21 +419,38 @@ onMounted(() => {
             </div>
             <div class="msg-main">
               <div class="msg-bubble">
-                {{ m.text }}<span v-if="m.typing" class="typing-hint">正在输入…</span>
+                <!-- 患者端小林文字回复：按入口词典加粗并渲染可点击跳转；医生端不渲染患者路由 -->
+                <template v-if="m.side === 'ai' && !isDoctor">
+                  <template v-for="(seg, si) in splitEntryLinks(m.text)" :key="si">
+                    <a
+                      v-if="seg.route"
+                      class="entry-link"
+                      :href="seg.route"
+                      @click.prevent="goEntry(seg.route)"
+                    >{{ seg.text }}</a>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </template>
+                <template v-else>{{ m.text }}</template>
+                <span v-if="m.typing" class="typing-hint">正在输入…</span>
               </div>
               <!-- 结构化卡片：挂号成功卡 / 就诊进度卡 -->
               <div v-if="m.card" class="ai-card">
                 <template v-if="m.card.type === 'APPOINTMENT'">
-                  <div class="ai-card-head"><span class="ai-card-dot"></span>挂号成功</div>
+                  <div class="ai-card-head" :class="{ 'is-unpaid': m.card.payStatus === 'UNPAID', 'is-cancelled': m.card.payStatus === 'CANCELLED' }">
+                    <span class="ai-card-dot"></span>{{ m.card.payStatus === 'UNPAID' ? '挂号待支付' : (m.card.payStatus === 'CANCELLED' ? '挂号已取消' : '挂号成功') }}
+                  </div>
                   <div class="ai-card-body">
                     <div class="ai-row"><span class="ai-k">医生</span><span class="ai-v">{{ m.card.doctorName }}</span></div>
                     <div class="ai-row"><span class="ai-k">科室</span><span class="ai-v">{{ m.card.department }}</span></div>
                     <div class="ai-row"><span class="ai-k">单号</span><span class="ai-v">{{ m.card.appointmentNo }}</span></div>
                     <div class="ai-row"><span class="ai-k">时间</span><span class="ai-v">{{ m.card.appointmentTime }}</span></div>
                     <div v-if="m.card.queueNo" class="ai-row"><span class="ai-k">序号</span><span class="ai-v">第 {{ m.card.queueNo }} 号</span></div>
+                    <div class="ai-row"><span class="ai-k">挂号费</span><span class="ai-v pay-fee">¥{{ m.card.fee ?? '--' }}</span></div>
                   </div>
                   <div class="ai-card-actions">
-                    <el-button size="default" @click="go('/patient/appointments')">查看我的挂号</el-button>
+                    <el-button v-if="m.card.payStatus === 'UNPAID'" size="default" type="primary" @click="goEntry(`/patient/appointments/${m.card.appointmentNo}/pay`)">去支付</el-button>
+                    <el-button size="default" @click="goEntry('/patient/appointments')">查看我的挂号</el-button>
                   </div>
                 </template>
                 <template v-else-if="m.card.type === 'PROGRESS'">
@@ -575,7 +658,27 @@ onMounted(() => {
 .msg-avatar { width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #fff; border: 1.5px solid #E3F2FF; }
 .msg-avatar svg { width: 100%; height: 100%; }
 .user-avatar { background: linear-gradient(135deg, #1E7AE6, #4A9EF5); color: #fff; font-size: 14px; font-weight: 600; border-color: #1E7AE6; }
+.ai-card-head.is-unpaid { color: #B7791F; background: #FFF7E6; border-bottom-color: #FDE8C8; }
+.ai-card-head.is-unpaid .ai-card-dot { background: #F59E0B; }
+.ai-card-head.is-cancelled { color: #8492A6; background: #F4F6F9; border-bottom-color: #E5EAF0; }
+.ai-card-head.is-cancelled .ai-card-dot { background: #A7B1BF; }
+.pay-fee { color: #E53935; font-weight: 700; }
 .msg-bubble { max-width: 76%; padding: 14px 18px; border-radius: 20px; font-size: 17px; line-height: 1.8; color: #1a1a2e; background: #fff; border: 1px solid #E8F1FC; box-shadow: 0 1px 3px rgba(0,0,0,0.04); white-space: pre-wrap; word-break: break-word; }
+/* 入口链接：加粗 + 可点击；点击后跳转并自动最小化对话框 */
+.entry-link {
+  font-weight: 700;
+  color: #1E7AE6;
+  text-decoration: none;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(30, 122, 230, 0.35);
+  border-radius: 3px;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.entry-link:hover {
+  color: #0F5FC0;
+  background: rgba(30, 122, 230, 0.08);
+  border-bottom-color: #0F5FC0;
+}
 .msg.user .msg-bubble { background: linear-gradient(135deg, #1E7AE6, #4A9EF5); color: #fff; border-color: transparent; }
 .quick-row { padding: 14px 16px; border-top: 1px solid #F1F5F9; display: flex; flex-wrap: wrap; gap: 10px; background: #fff; }
 .quick-btn { font-size: 15px; border-radius: 100px !important; background: #E3F2FF !important; color: #1E7AE6 !important; border: 1px solid #D0E5FA !important; }
